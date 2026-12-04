@@ -23,10 +23,16 @@ pub async fn create_user<T: super::ConnectionTrait>(
         secret: ActiveValue::NotSet,
         pubkey: ActiveValue::Set(pubkey.unwrap_or_default()),
         fingerprint: ActiveValue::Set("".to_string()),
+        key_type: ActiveValue::Set("rsa".to_string()),
+        wrapping_pubkey: ActiveValue::NotSet,
+        security_version: ActiveValue::Set(0),
+        opaque_password_file: ActiveValue::NotSet,
         encrypted_private_key: ActiveValue::NotSet,
         email_verified_at: ActiveValue::Set(Some(Utc::now().timestamp())),
         created_at: ActiveValue::Set(Utc::now().timestamp()),
         updated_at: ActiveValue::Set(Utc::now().timestamp()),
+        share_notifications_enabled: ActiveValue::Set(true),
+        locale: ActiveValue::NotSet,
     };
 
     crate::users::Entity::insert(user)
@@ -110,7 +116,12 @@ pub async fn create_file<T: super::ConnectionTrait>(
         id: ActiveValue::Set(id),
         mime: ActiveValue::Set(mime.to_string()),
         file_id: ActiveValue::Set(file_id),
-        name_hash: ActiveValue::Set(cryptfns::sha256::digest(name.as_bytes())),
+        // A keyed tag, the shape real clients write. A bare `sha256(name)`
+        // here would be the legacy digest every write path now refuses — and
+        // would count the mock file as waiting for the re-index sweep.
+        name_hash: ActiveValue::Set(
+            cryptfns::search::tag(&[7u8; 32], name).expect("tag a mock file name"),
+        ),
         encrypted_name: ActiveValue::Set(name.to_string()),
         encrypted_thumbnail: ActiveValue::NotSet,
         size: ActiveValue::Set(size),
@@ -121,8 +132,18 @@ pub async fn create_file<T: super::ConnectionTrait>(
         sha1: ActiveValue::NotSet,
         sha256: ActiveValue::NotSet,
         blake2b: ActiveValue::NotSet,
+        cipher: ActiveValue::Set("ascon128a".to_string()),
+        editable: ActiveValue::Set(false),
         created_at: ActiveValue::Set(Utc::now().timestamp()),
         finished_upload_at: ActiveValue::Set(Some(Utc::now().timestamp())),
+        active_version: ActiveValue::Set(1),
+        pending_version: ActiveValue::Set(None),
+        pending_chunks: ActiveValue::Set(None),
+        pending_size: ActiveValue::Set(None),
+        last_membership_change_at: ActiveValue::Set(None),
+        members_list_signature: ActiveValue::Set(None),
+        members_list_signed_at: ActiveValue::Set(None),
+        members_list_signed_by_user_id: ActiveValue::Set(None),
     };
 
     crate::files::Entity::insert(file)
@@ -144,6 +165,11 @@ pub async fn create_file<T: super::ConnectionTrait>(
         encrypted_key: ActiveValue::Set(name.to_string()),
         created_at: ActiveValue::Set(Utc::now().timestamp()),
         expires_at: ActiveValue::NotSet,
+        share_role: ActiveValue::Set("co-owner".to_string()),
+        shared_at: ActiveValue::NotSet,
+        shared_by_user_id: ActiveValue::NotSet,
+        member_signature: ActiveValue::NotSet,
+        member_signed_at: ActiveValue::NotSet,
     };
 
     user_files::Entity::insert(user_file)

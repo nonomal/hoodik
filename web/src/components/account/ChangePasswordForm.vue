@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import type { UnsecureChangePassword, KeyPair } from 'types'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { AppForm, AppField, AppButton, AppCheckbox } from '@/components/form'
 import * as yup from 'yup'
-import { changePassword } from '!/account'
+import { changePassword, changePasswordV2 } from '!/account'
 import type { ErrorResponse } from '!/api'
 import * as logger from '!/logger'
-import { zxcvbn } from '@zxcvbn-ts/core'
+import { isStrongPassword } from '@/utils/password'
 import { notify } from '@kyvg/vue3-notification'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   keypair?: KeyPair
@@ -15,8 +16,15 @@ const props = defineProps<{
   email?: string
 }>()
 
+const { t } = useI18n()
+
 const config = ref()
 const changePasswordError = ref<string | null>(null)
+
+// v2 accounts authenticate the change through their session + in-memory keys,
+// so the legacy proof inputs are hidden. Not available in forgot-password mode
+// (no session, no in-memory keypair).
+const isCurve = computed(() => !props.forgotPassword && props.keypair?.keyType === 'curve25519')
 
 const init = () => {
   config.value = {
@@ -29,14 +37,17 @@ const init = () => {
       token: ''
     } as UnsecureChangePassword,
     validationSchema: yup.object().shape({
-      email: yup.string().required('Email is required').email('Email is invalid'),
+      email: yup
+        .string()
+        .required(t('account.changePassword.emailRequired'))
+        .email(t('account.changePassword.emailInvalid')),
       password: yup
         .string()
-        .required('New password is required')
+        .required(t('account.changePassword.passwordRequired'))
         .test(
           'weak-password',
-          'New password used is too weak',
-          (value: string) => zxcvbn(value).score > 3
+          t('account.changePassword.passwordWeak'),
+          (value: string | undefined) => isStrongPassword(value)
         )
     }),
     onSubmit: async (values: UnsecureChangePassword, ctx: any) => {
@@ -45,21 +56,30 @@ const init = () => {
         delete values.token
       }
 
-      if (!values.use_private_key) {
-        if (!props.keypair || !props.keypair.input) {
-          throw new Error('Missing keypair')
-        }
+      // v2 (Curve25519 + OPAQUE) accounts change the password through the PAKE
+      // flow: the session already authenticates the user and the in-memory keys
+      // re-seal the envelope, so none of the legacy proof inputs apply.
+      if (!isCurve.value) {
+        if (!values.use_private_key) {
+          if (!props.keypair || !props.keypair.input) {
+            throw new Error('Missing keypair')
+          }
 
-        values.private_key = props.keypair.input
-      } else if (typeof values.current_password !== 'undefined') {
-        delete values.current_password
+          values.private_key = props.keypair.input
+        } else if (typeof values.current_password !== 'undefined') {
+          delete values.current_password
+        }
       }
 
       try {
-        await changePassword(values)
+        if (isCurve.value) {
+          await changePasswordV2(props.keypair as KeyPair, values.password, values.token)
+        } else {
+          await changePassword(values)
+        }
         ctx.resetForm()
 
-        notify('Your password has been changed')
+        notify(t('account.changePassword.success'))
       } catch (err) {
         const error = err as ErrorResponse<unknown>
         config.value.initialErrors = error.validation || {}
@@ -80,67 +100,72 @@ init()
     <AppField
       v-if="forgotPassword"
       :form="form"
-      label="Your email"
+      :label="$t('account.changePassword.emailLabel')"
       name="email"
       placeholder="your@email.com"
+      autocomplete="username"
       autofocus
-      help="Enter the email address associated with your account."
+      :help="$t('account.changePassword.emailHelp')"
     />
 
     <AppCheckbox
-      v-if="!forgotPassword"
-      label="Change with private key"
+      v-if="!forgotPassword && !isCurve"
+      :label="$t('account.changePassword.usePrivateKey')"
       :form="form"
       name="use_private_key"
     />
 
     <AppField
-      v-if="form.values.use_private_key"
+      v-if="!isCurve && form.values.use_private_key"
       textarea
       :rows="10"
       :form="form"
-      label="Your private key"
+      :label="$t('account.changePassword.privateKeyLabel')"
       name="private_key"
-      placeholder="Paste your private key here"
-      help="Use your private key to sign the new password in order to authenticate you."
+      :placeholder="$t('account.changePassword.privateKeyPlaceholder')"
+      :help="$t('account.changePassword.privateKeyHelp')"
     />
 
     <AppField
-      v-else
+      v-else-if="!isCurve"
       :form="form"
-      label="Your current password"
+      :label="$t('account.changePassword.currentPasswordLabel')"
       name="current_password"
       type="password"
-      help="Enter your current account password in order to authenticate you."
+      autocomplete="current-password"
+      :help="$t('account.changePassword.currentPasswordHelp')"
     />
 
     <div class="w-1/2 sm:w-1/4">
       <AppField
-        type="password"
         :form="form"
-        label="2FA token (optional)"
+        :label="$t('account.changePassword.tokenLabel')"
         name="token"
-        placeholder="* * * * * *"
+        autocomplete="one-time-code"
+        inputmode="numeric"
         class-add="text-sm"
-        help="If you have 2FA enabled, enter your token here."
+        :help="$t('account.changePassword.tokenHelp')"
       />
     </div>
 
-    <div class="border-2 p-2 pb-6 rounded-lg border-brownish-700">
+    <div class="border-2 p-2 pb-6 rounded-lg border-paper-300 dark:border-brownish-700">
       <AppField
         type="password"
         :form="form"
-        label="New password"
+        :label="$t('account.changePassword.newPasswordLabel')"
         name="password"
-        :disabled="!form.values.current_password && !form.values.private_key"
-        help="Enter a new password that will be used to login to your account."
+        autocomplete="new-password"
+        :disabled="!isCurve && !form.values.current_password && !form.values.private_key"
+        :help="$t('account.changePassword.newPasswordHelp')"
       />
     </div>
 
-    <p v-if="changePasswordError" class="text-sm text-redish-400">
+    <p v-if="changePasswordError" class="text-sm text-redish-400 dark:text-redish-100">
       {{ changePasswordError }}
     </p>
 
-    <AppButton color="info" :form="form" type="submit">Change password</AppButton>
+    <AppButton color="info" :form="form" type="submit">{{
+      $t('account.changePassword.submit')
+    }}</AppButton>
   </AppForm>
 </template>

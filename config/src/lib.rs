@@ -1,8 +1,10 @@
 pub mod app;
 pub mod auth;
 pub mod config;
+pub mod direct;
 pub mod email;
 pub(crate) mod helpers;
+pub mod s3;
 pub mod ssl;
 pub mod vars;
 
@@ -31,15 +33,50 @@ impl Config {
         format!("{}:{}", self.app.address, self.app.port)
     }
 
+    /// Bind address with `https://` when TLS is on and `http://` when `SSL_DISABLED` is set.
+    fn listen_url(&self) -> String {
+        let scheme = if self.ssl.disabled { "http" } else { "https" };
+        let address = &self.app.address;
+        let port = self.app.port;
+
+        if address.contains(':') && !address.starts_with('[') {
+            format!("{scheme}://[{address}]:{port}")
+        } else {
+            format!("{scheme}://{address}:{port}")
+        }
+    }
+
     pub fn announce(&self) {
         println!(
             "Starting {} v{} on {}",
             self.get_app_name(),
             self.get_app_version(),
-            self.get_full_bind_address()
+            self.listen_url()
         );
 
         println!("-- Using data_dir: {}", self.app.data_dir);
+
+        if self.app.config_dir != self.app.data_dir {
+            println!("-- Using config_dir: {}", self.app.config_dir);
+        }
+
+        if let Some(warning) = &self.app.sqlite_db_warning {
+            println!("-- WARNING: {warning}");
+        }
+
+        match self.app.storage_provider.as_str() {
+            "s3" => {
+                if let Some(ref s3) = self.s3 {
+                    println!(
+                        "-- Storage provider: s3 (bucket: {}, region: {})",
+                        s3.bucket, s3.region
+                    );
+                }
+            }
+            _ => {
+                println!("-- Storage provider: local");
+            }
+        }
 
         if self.ssl.disabled {
             println!("-- SSL is disabled");
@@ -57,6 +94,10 @@ impl Config {
     pub fn emit_warnings(&self) {
         for warning in &self.warnings {
             log::warn!("{}", warning);
+        }
+
+        if let Some(warning) = &self.app.sqlite_db_warning {
+            log::warn!("{warning}");
         }
     }
 }

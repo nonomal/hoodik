@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, normalizeClass, type PropType } from 'vue'
 
 const props = defineProps({
   path: {
@@ -19,8 +19,12 @@ const props = defineProps({
     default: null,
     required: false
   },
+  // Accept the full Vue class-binding surface (string, array, object-of-booleans)
+  // so callers can use the same patterns they'd use on native elements.
   class: {
-    type: String,
+    type: [String, Array, Object] as PropType<
+      string | string[] | Record<string, boolean>
+    >,
     default: '',
     required: false
   },
@@ -33,7 +37,7 @@ const props = defineProps({
 const spanClass = computed(
   () =>
     `${props.flex ? 'inline-flex' : ''} justify-center items-center ${props.w} ${props.h} ${
-      props.class
+      normalizeClass(props.class)
     }`
 )
 
@@ -42,7 +46,16 @@ const iconSize = computed(() => props.size ?? 16)
 
 <template>
   <span :class="spanClass">
-    <svg viewBox="0 0 24 24" :width="iconSize" :height="iconSize" class="inline-block">
+    <!-- The glyph never carries the meaning on its own: callers supply a
+         label or adjacent text, so announcing it adds a nameless node. -->
+    <svg
+      viewBox="0 0 24 24"
+      :width="iconSize"
+      :height="iconSize"
+      class="inline-block"
+      aria-hidden="true"
+      focusable="false"
+    >
       <path fill="currentColor" :d="path" />
     </svg>
     <slot />

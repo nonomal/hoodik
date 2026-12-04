@@ -49,8 +49,19 @@ impl AuthProvider for CredentialsProvider<'_> {
             if !util::password::verify(&password, hashed_password) {
                 return Err(Error::Unauthorized("invalid_credentials".to_string()));
             }
+        } else if user.security_version == 1 || user.opaque_password_file.is_some() {
+            // A migrated account has no bcrypt hash. Tell an old client to
+            // update rather than "wrong password" — `/api/auth/login/start`
+            // already advertises `method: opaque` for it, so this leaks nothing.
+            return Err(Error::Unauthorized("upgrade_required".to_string()));
         } else {
             return Err(Error::Unauthorized("invalid_credentials".to_string()));
+        }
+
+        // Password verified above; a missing code asks for a second step rather
+        // than reporting a failed login. A supplied-but-wrong code still does.
+        if user.secret.is_some() && token.is_none() {
+            return Err(Error::Unauthorized("two_factor_required".to_string()));
         }
 
         if !user.verify_tfa(token) {

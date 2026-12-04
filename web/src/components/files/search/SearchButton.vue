@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import BaseButton from '@/components/ui/BaseButton.vue'
-import { computed, onMounted } from 'vue'
+import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts'
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as index from '!'
 import { mdiMagnify } from '@mdi/js'
+
+const { t } = useI18n()
 
 const emits = defineEmits<{
   (event: 'search'): void
@@ -11,7 +15,7 @@ const emits = defineEmits<{
 const label = computed(() => {
   const os = index.os()
 
-  let label = 'Search'
+  let label = t('common.search')
 
   if (os === 'macos') {
     label += ' (⌘K)'
@@ -22,17 +26,9 @@ const label = computed(() => {
   return label
 })
 
-const fieldFocusHook = (e: KeyboardEvent) => {
-  if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-    e.preventDefault()
-
-    emits('search')
-  }
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', fieldFocusHook)
-})
+useKeyboardShortcuts([
+  { key: 'k', mod: true, inEditable: true, inDialog: true, handler: () => emits('search') }
+])
 </script>
 <template>
   <BaseButton

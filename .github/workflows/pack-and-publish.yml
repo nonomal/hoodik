@@ -160,6 +160,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          # Pinned via .nvmrc — transfer WASM uses externref / reference-types
+          # which older Node WebAssembly engines reject at parse time.
+          node-version-file: '.nvmrc'
+
       - name: Download changelog
         uses: ./.github/actions/retry-download-artifact
         with:
@@ -174,8 +180,6 @@ jobs:
           echo "APP_VERSION=${{ needs.meta.outputs.app_version }}" >> $PWD/.env
           echo "NAME=${{ env.name }}" >> $PWD/.env
 
-      # Install Rust the hard way rather than using a GH Action because the action doesn't work inside a Docker container.
-      # Cargo cross "requires a rustup installation of Rust", an O/S package provided Rust won't
       - name: Install Rust
         id: rust
         run: |
@@ -184,20 +188,19 @@ jobs:
           source "$HOME/.cargo/env"
           echo "bin_dir=$HOME/.cargo/bin" >> $GITHUB_OUTPUT
 
-      - name: Install wasm pack
+      - uses: extractions/setup-just@v2
+
+      - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
 
-      - name: Install yarn
-        run: npm install -g yarn
+      - name: Install yarn and dependencies
+        run: npm install -g yarn && yarn install
 
-      - name: Install yarn dependencies
-        run: yarn install
-
-      - name: Wasm pack cryptfns
-        run: yarn workspace @${{ env.handle }}/cryptfns wasm-pack
+      - name: Build WASM crates
+        run: just wasm
 
       - name: Build web
-        run: yarn workspace @${{ env.handle }}/web build
+        run: just build-web
 
       - name: Tar the compiled web app
         run: |
@@ -217,6 +220,7 @@ jobs:
   ## Use cargo cross to build the binaries for each of the required targets.
   ## Some targets will be used for packaging into .deb package, and some will be used for a docker image.
   build:
+    needs: meta
     strategy:
       matrix:
         target:
@@ -230,6 +234,16 @@ jobs:
           - "arm-unknown-linux-musleabihf"
           - "armv7-unknown-linux-musleabihf"
           - "aarch64-unknown-linux-musl"
+        include:
+          # Architecture mappings for musl (statically linked) targets
+          - target: "x86_64-unknown-linux-musl"
+            arch: "x86_64"
+          - target: "arm-unknown-linux-musleabihf"
+            arch: "armv6"
+          - target: "armv7-unknown-linux-musleabihf"
+            arch: "armv7"
+          - target: "aarch64-unknown-linux-musl"
+            arch: "arm64"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -297,8 +311,21 @@ jobs:
       - name: Do a cargo check to force integration of frontend assets
         run: cargo check -p hoodik
 
-      - name: Verify the hoodik/src/client.rs
-        run: cat hoodik/src/client.rs
+      - name: Verify the generated client.rs
+        run: |
+          found=0
+          while IFS= read -r client_rs; do
+            found=1
+            cat "$client_rs"
+            if [ -d web/dist ] && grep -F -q '[(&str, &[u8]); 0]' "$client_rs"; then
+              echo "web/dist exists but the embedded client table is empty" >&2
+              exit 1
+            fi
+          done < <(find target -type f -path '*/build/hoodik-*/out/client.rs')
+          if [ "$found" -eq 0 ]; then
+            echo "generated client.rs not found under target/*/build/hoodik-*/out/" >&2
+            exit 1
+          fi
 
       - name: Cross compile
         run: cross build --bin ${{ env.handle }} --release --target ${{ matrix.target }} -v
@@ -313,6 +340,36 @@ jobs:
         with:
           name: ${{ env.handle }}-tmp-cross-binaries-${{ matrix.target }}
           path: bins.tar
+
+      - name: Extract binary and prepare filename
+        if: ${{ needs.meta.outputs.has_release == 'true' }}
+        id: binary
+        run: |
+          mkdir -p ./extracted
+          # Extract with path stripping to avoid nested directory structure
+          tar vpxf bins.tar --transform='s/.*\///' -C ./extracted
+          BINARY_NAME=$(find ./extracted -maxdepth 1 -type f -executable | head -n 1)
+          BINARY_BASENAME=$(basename "$BINARY_NAME")
+          VERSION="${{ needs.meta.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          FILENAME="${BINARY_BASENAME}-${VERSION}-${ARCH}.tar.gz"
+          
+          # Compress the binary
+          tar czf "${FILENAME}" -C ./extracted "${BINARY_BASENAME}"
+          
+          echo "filename=${FILENAME}" >> $GITHUB_OUTPUT
+          echo "file_path=${FILENAME}" >> $GITHUB_OUTPUT
+
+      - name: Upload binary to release
+        if: ${{ needs.meta.outputs.has_release == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        uses: actions/upload-release-asset@v1
+        with:
+          upload_url: ${{ needs.meta.outputs.upload_url }}?name=${{ steps.binary.outputs.filename }}
+          asset_path: ${{ steps.binary.outputs.file_path }}
+          asset_name: ${{ steps.binary.outputs.filename }}
+          asset_content_type: application/gzip
 
   ## -------------------------------------------------------------------------------------------------------------------
   ## Job: 'package'
@@ -853,6 +910,13 @@ jobs:
             docker manifest push ${LOWER_DOCKER_ORG}/${REPO_AND_TAG}
           done
 
+      - name: Prepare README for Docker Hub
+        run: |
+          RAW_BASE="https://raw.githubusercontent.com/${{ github.repository }}/master/"
+          sed -e "s|src=\"\./|src=\"${RAW_BASE}|g" \
+              -e "s|href=\"\./|href=\"${RAW_BASE}|g" \
+              README.md > README.docker.md
+
       - name: Update repo description
         uses: peter-evans/dockerhub-description@v4
         with:
@@ -860,5 +924,4 @@ jobs:
           password: ${{ secrets.DOCKER_PASSWORD }}
           repository: ${{ secrets.DOCKER_USERNAME }}/${{ env.docker_repo }}
           short-description: ${{ github.event.repository.description }}
-          readme-filepath: ./README.md
-          enable-url-completion: true
+          readme-filepath: ./README.docker.md

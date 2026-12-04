@@ -1,11 +1,13 @@
 use crate::error::{CryptoResult, Error};
-use ascon_aead::aead::{Aead, KeyInit};
+use ascon_aead::aead::{Aead, KeyInit, Payload};
 use ascon_aead::{Ascon128a, Key, Nonce};
 
-const KEY_LENGTH: usize = 16;
-const NONCE_LENGTH: usize = 16;
+pub(crate) const KEY_LENGTH: usize = 16;
+pub(crate) const NONCE_LENGTH: usize = 16;
 
-/// Generate random key with nonce for encryption/decryption
+/// 32 random bytes: first 16 are the Ascon-128a key, last 16 are the nonce.
+/// Callers pass the whole slice around as a single "key"; [`split_key_nonce`]
+/// splits it at the boundary at encrypt/decrypt time.
 pub fn generate_key() -> CryptoResult<Vec<u8>> {
     let mut random_key = vec![
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -16,41 +18,48 @@ pub fn generate_key() -> CryptoResult<Vec<u8>> {
     Ok(random_key)
 }
 
-/// Exposing the AES encrypt function
 pub fn encrypt(key: Vec<u8>, plaintext: Vec<u8>) -> CryptoResult<Vec<u8>> {
-    encrypt_aead(key, plaintext)
+    encrypt_aead(key, plaintext, &[])
 }
 
-/// Exposing the AES decrypt function
 pub fn decrypt(key: Vec<u8>, ciphertext: Vec<u8>) -> CryptoResult<Vec<u8>> {
-    decrypt_aead(key, ciphertext)
+    decrypt_aead(key, ciphertext, &[])
 }
 
-/// Encrypt the data with given key and iv ASCON_AEAD
-fn encrypt_aead(key: Vec<u8>, plaintext: Vec<u8>) -> CryptoResult<Vec<u8>> {
+/// [`encrypt`] with associated data authenticated alongside the ciphertext.
+pub fn encrypt_aad(key: Vec<u8>, plaintext: Vec<u8>, aad: &[u8]) -> CryptoResult<Vec<u8>> {
+    encrypt_aead(key, plaintext, aad)
+}
+
+/// [`decrypt`] that also verifies the associated data given to [`encrypt_aad`].
+pub fn decrypt_aad(key: Vec<u8>, ciphertext: Vec<u8>, aad: &[u8]) -> CryptoResult<Vec<u8>> {
+    decrypt_aead(key, ciphertext, aad)
+}
+
+fn encrypt_aead(key: Vec<u8>, plaintext: Vec<u8>, aad: &[u8]) -> CryptoResult<Vec<u8>> {
     let (key, nonce) = split_key_nonce(key);
 
     let key = Key::<Ascon128a>::from_slice(key.as_ref());
     let nonce = Nonce::<Ascon128a>::from_slice(nonce.as_ref());
 
     Ascon128a::new(key)
-        .encrypt(nonce, plaintext.as_ref())
+        .encrypt(nonce, Payload { msg: plaintext.as_ref(), aad })
         .map_err(Error::from)
 }
 
-/// Decrypt the data with given key and iv ASCON_AEAD
-fn decrypt_aead(key: Vec<u8>, ciphertext: Vec<u8>) -> CryptoResult<Vec<u8>> {
+fn decrypt_aead(key: Vec<u8>, ciphertext: Vec<u8>, aad: &[u8]) -> CryptoResult<Vec<u8>> {
     let (key, nonce) = split_key_nonce(key);
 
     let key = Key::<Ascon128a>::from_slice(key.as_ref());
     let nonce = Nonce::<Ascon128a>::from_slice(nonce.as_ref());
 
     Ascon128a::new(key)
-        .decrypt(nonce, ciphertext.as_ref())
+        .decrypt(nonce, Payload { msg: ciphertext.as_ref(), aad })
         .map_err(Error::from)
 }
 
-/// Split the key and nonce from the input
+/// Pads or truncates to exactly `KEY_LENGTH + NONCE_LENGTH` bytes before
+/// splitting, so short inputs don't panic and long ones don't leak.
 pub fn split_key_nonce(mut input: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     let input_length = input.len();
 

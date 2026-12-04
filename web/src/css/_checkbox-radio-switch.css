@@ -14,7 +14,7 @@
   .checkbox input[type='checkbox'] + .check,
   .radio input[type='radio'] + .check,
   .switch input[type='checkbox'] + .check {
-    @apply border-brownish-700 border transition-colors duration-200 dark:bg-brownish-800;
+    @apply border-brownish-300 border transition-colors duration-200 dark:border-brownish-500 dark:bg-brownish-700;
   }
 
   .checkbox input[type='checkbox']:focus + .check,
@@ -33,7 +33,7 @@
   }
 
   .switch input[type='checkbox'] + .check {
-    @apply flex items-center shrink-0 w-12 h-6 p-0.5 bg-brownish-200;
+    @apply flex items-center shrink-0 w-12 h-6 p-0.5 bg-paper-300 dark:bg-brownish-500;
   }
 
   .radio input[type='radio'] + .check,
@@ -67,7 +67,7 @@
   }
 
   .switch input[type='checkbox']:checked + .check:before {
-    transform: tranbrownish3d(110%, 0, 0);
+    transform: translate3d(110%, 0, 0);
     @apply border-redish-600;
   }
 }

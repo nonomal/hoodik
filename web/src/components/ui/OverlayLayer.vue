@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { store as style } from '!/style.js'
-import { watch } from 'vue'
+import { onUnmounted, watch } from 'vue'
 const styleStore = style()
 
 const props = defineProps({
@@ -26,6 +26,12 @@ watch(
   }
 )
 
+// A route change can unmount the host mid-display — without this the page
+// stays scroll-locked with no overlay left to dismiss.
+onUnmounted(() => {
+  document.body.style.overflow = 'auto'
+})
+
 const emit = defineEmits(['overlay-click'])
 
 const overlayClick = (event: Event) => {
@@ -47,8 +53,9 @@ const overlayClick = (event: Event) => {
       leave-from-class="opacity-100"
       leave-to-class="opacity-0"
     >
+      <!-- eslint-disable-next-line vue/require-toggle-inside-transition -->
       <div
-        class="absolute inset-0 bg-gradient-to-tr opacity-90 dark:from-brownish-700 dark:via-brownish-900 dark:to-brownish-700"
+        class="absolute inset-0 bg-gradient-to-tr opacity-90 from-brownish-900/40 via-brownish-950/50 to-brownish-900/40 dark:from-brownish-900 dark:via-brownish-950 dark:to-brownish-900"
         :class="styleStore.overlayStyle"
         @click="overlayClick"
       />

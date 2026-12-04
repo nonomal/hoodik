@@ -6,20 +6,28 @@ import {
   mdiClose,
   mdiInformationSlabCircleOutline,
   mdiArrowLeft,
-  mdiArrowRight
+  mdiArrowRight,
+  mdiFilePdfBox,
+  mdiWrap
 } from '@mdi/js'
 import BaseIcon from '@/components/ui/BaseIcon.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts'
 import PreviewImage from './PreviewImage.vue'
-import { computed, onMounted, onUnmounted } from 'vue'
+import PreviewVideo from './PreviewVideo.vue'
+import { computed, ref } from 'vue'
 import type { Preview } from '!/preview'
 import PreviewPdf from './PreviewPdf.vue'
+import PreviewMarkdown from './PreviewMarkdown.vue'
+import PreviewText from './PreviewText.vue'
 
 const props = defineProps<{
   modelValue: Preview
   hidePreviousAndNext?: boolean
   hideDelete?: boolean
   hideClose?: boolean
+  /** A download is in flight: the toolbar and center buttons show a spinner and ignore clicks. */
+  downloading?: boolean
 }>()
 
 const emits = defineEmits<{
@@ -33,6 +41,27 @@ const emits = defineEmits<{
 
 const preview = computed(() => props.modelValue)
 const previewType = computed(() => preview.value?.previewType())
+const markdownRef = ref<InstanceType<typeof PreviewMarkdown>>()
+
+const TEXT_WRAP_KEY = 'preview-text-wrap'
+const textWrap = ref(readTextWrap())
+
+function readTextWrap(): boolean {
+  try {
+    return localStorage.getItem(TEXT_WRAP_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function toggleTextWrap() {
+  textWrap.value = !textWrap.value
+  try {
+    localStorage.setItem(TEXT_WRAP_KEY, textWrap.value ? '1' : '0')
+  } catch {
+    // Storage blocked: the toggle still works for this session.
+  }
+}
 
 const index = computed(() => {
   return preview.value.getIndex()
@@ -62,7 +91,7 @@ const cancel = () => {
  * regular download process.
  */
 const download = () => {
-  if (!preview.value) return
+  if (!preview.value || props.downloading) return
   emits('download', preview.value)
 }
 
@@ -82,43 +111,48 @@ const details = () => {
   emits('details', props.modelValue)
 }
 
-/**
- * Keydown event handler
- */
-const previewKeydown = (e: KeyboardEvent) => {
-  if (e.key === 'Escape' && !props.hideClose) {
-    cancel()
+// A focused scroll pane (e.g. unwrapped text) needs the arrows to scroll sideways
+const ownsArrowKeys = (event: KeyboardEvent) =>
+  event.target instanceof Element && !!event.target.closest('[data-owns-arrow-keys]')
+
+useKeyboardShortcuts([
+  {
+    key: 'Escape',
+    inEditable: true,
+    preventDefault: false,
+    when: () => !props.hideClose,
+    handler: cancel
+  },
+  {
+    key: 'ArrowLeft',
+    preventDefault: false,
+    handler: (event) => {
+      if (ownsArrowKeys(event)) return
+      const previousId = preview.value.getPreviousId()
+      if (previousId) emits('previous', previousId)
+    }
+  },
+  {
+    key: 'ArrowRight',
+    preventDefault: false,
+    handler: (event) => {
+      if (ownsArrowKeys(event)) return
+      const nextId = preview.value.getNextId()
+      if (nextId) emits('next', nextId)
+    }
   }
-
-  if (e.key === 'ArrowLeft') {
-    const previousId = preview.value.getPreviousId()
-
-    if (previousId) emits('previous', previousId)
-  }
-
-  if (e.key === 'ArrowRight') {
-    const nextId = preview.value.getNextId()
-
-    if (nextId) emits('next', nextId)
-  }
-}
-
-onMounted(() => {
-  window.addEventListener('keydown', previewKeydown)
-})
-
-onUnmounted(() => {
-  window.removeEventListener('keydown', previewKeydown)
-})
+])
 </script>
 
 <template>
   <Suspense>
+    <!-- The viewer canvas is always near-black, so its controls must use the
+         dark palette even when the app is in light mode. -->
     <div
       v-if="preview"
-      class="fixed top-0 left-0 flex flex-col items-center justify-center w-full h-full dark:bg-brownish-950 pt-12"
+      class="dark fixed top-0 left-0 flex flex-col items-center justify-center w-full h-full bg-brownish-950 text-brownish-100 pt-12"
       :class="{
-        'pb-20': previewType !== 'pdf'
+        'pb-20': previewType !== 'pdf' && previewType !== 'markdown' && previewType !== 'text'
       }"
     >
       <slot />
@@ -129,6 +163,7 @@ onUnmounted(() => {
             color="danger"
             :icon="mdiTrashCan"
             small
+            :title="$t('preview.deleteFile')"
             @click="remove"
             name="preview-remove"
           />
@@ -136,6 +171,7 @@ onUnmounted(() => {
             color="light"
             :icon="mdiInformationSlabCircleOutline"
             small
+            :title="$t('preview.fileDetails')"
             @click="details"
             name="preview-details"
           />
@@ -143,14 +179,37 @@ onUnmounted(() => {
             color="light"
             :icon="mdiDownload"
             small
+            :loading="downloading"
+            :title="$t('preview.downloadFile')"
             @click="download"
             name="preview-download"
+          />
+          <BaseButton
+            v-if="previewType === 'markdown'"
+            color="light"
+            :icon="mdiFilePdfBox"
+            small
+            :title="$t('preview.exportPdf')"
+            @click="markdownRef?.exportPdf()"
+            name="preview-export-pdf"
+          />
+          <BaseButton
+            v-if="previewType === 'text'"
+            color="light"
+            :icon="mdiWrap"
+            small
+            :active="textWrap"
+            :title="$t('preview.text.wrap')"
+            :aria-pressed="textWrap"
+            @click="toggleTextWrap"
+            name="preview-text-wrap"
           />
           <BaseButton
             v-if="!hideClose"
             color="light"
             :icon="mdiClose"
             small
+            :title="$t('common.close')"
             @click="cancel"
             name="preview-close"
           />
@@ -164,11 +223,12 @@ onUnmounted(() => {
             color="dark"
             :icon="mdiArrowLeft"
             small
-            title="Previous image"
+            :title="$t('preview.previousImage')"
             :to="{ name: 'file-preview', params: { id: previousId as string } }"
           />
           <span
             class="inline-flex justify-center items-center whitespace-nowrap transition-colors p-1"
+            data-testid="preview-counter"
           >
             {{ index + 1 }} / {{ total }}
           </span>
@@ -177,7 +237,7 @@ onUnmounted(() => {
             color="dark"
             :icon="mdiArrowRight"
             small
-            title="Next image"
+            :title="$t('preview.nextImage')"
             :to="{ name: 'file-preview', params: { id: nextId as string } }"
           />
         </div>
@@ -185,13 +245,26 @@ onUnmounted(() => {
 
       <PreviewImage v-if="previewType === 'image'" v-model="preview" />
       <PreviewPdf v-else-if="previewType === 'pdf'" v-model="preview" />
+      <PreviewVideo v-else-if="previewType === 'video'" v-model="preview" />
+      <PreviewMarkdown v-else-if="previewType === 'markdown'" ref="markdownRef" v-model="preview" readonly />
+      <PreviewText v-else-if="previewType === 'text'" v-model="preview" :wrap="textWrap" />
 
       <div class="flex flex-col" v-else>
         <div class="mb-4 text-center">
           <BaseIcon :path="mdiFileOutline" :size="75" h="h-75" w="w-75" />
         </div>
         <div class="text-center">
-          <span> No preview available 🥲 </span>
+          <span>{{ $t('preview.noPreview') }}</span>
+        </div>
+        <div class="mt-6 text-center">
+          <BaseButton
+            color="info"
+            :icon="mdiDownload"
+            :label="$t('preview.downloadFile')"
+            :loading="downloading"
+            @click="download"
+            name="preview-download-center"
+          />
         </div>
       </div>
     </div>

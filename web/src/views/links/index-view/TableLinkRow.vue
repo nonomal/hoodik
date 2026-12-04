@@ -3,10 +3,13 @@ import TableCheckboxCell from '@/components/ui/TableCheckboxCell.vue'
 import TruncatedSpan from '@/components/ui/TruncatedSpan.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseIcon from '@/components/ui/BaseIcon.vue'
+import FileIconTile from '@/components/files/FileIconTile.vue'
 import { formatPrettyDate, formatSize } from '!'
+import { store as linksStore } from '!/links'
 import { mdiOpenInNew, mdiDownload } from '@mdi/js'
 import type { AppLink } from 'types'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   link: AppLink
@@ -32,6 +35,30 @@ const selectOne = (value: boolean) => {
   emits('select-one', value, props.link)
 }
 
+const { t } = useI18n()
+const Links = linksStore()
+const thumbnail = ref<string | undefined>(props.link.thumbnail)
+const thumbnailLoading = ref(false)
+
+watch(
+  () => [props.link.id, props.link.thumbnail, props.link.has_thumbnail],
+  async () => {
+    thumbnail.value = props.link.thumbnail
+
+    if (thumbnail.value || !props.link.has_thumbnail) return
+
+    thumbnailLoading.value = true
+    try {
+      thumbnail.value = await Links.loadThumbnail(props.link)
+    } catch {
+      // A missing thumbnail is cosmetic — the row just stays icon-less.
+    } finally {
+      thumbnailLoading.value = false
+    }
+  },
+  { immediate: true }
+)
+
 const checked = computed({
   get: () => !!props.checkedRows.find((item) => item.id === props.link.id),
   set: (v) => selectOne(v)
@@ -54,7 +81,7 @@ const fileCreatedAt = computed(() => {
 })
 
 const linkExpiresAt = computed(() => {
-  return props.link.expires_at ? formatPrettyDate(props.link.expires_at) : 'never'
+  return props.link.expires_at ? formatPrettyDate(props.link.expires_at) : t('common.never')
 })
 
 const isExpired = computed(() => {
@@ -64,10 +91,10 @@ const isExpired = computed(() => {
 })
 
 const sharedClass = computed(() => {
-  return 'dark:bg-brownish-900 hover:bg-dirty-white hover:dark:bg-brownish-700'
+  return 'dark:bg-brownish-900 hover:bg-paper-100 hover:dark:bg-brownish-700'
 })
 
-const border = 'sm:border-l-2 sm:border-brownish-50 sm:dark:border-brownish-950'
+const border = 'sm:border-l sm:border-paper-300 sm:dark:border-brownish-950'
 const sizes = computed(() => {
   return {
     checkbox: `${props.sizes.checkbox}`,
@@ -115,7 +142,7 @@ const singleClick = () => {
 
 <template>
   <div
-    class="w-full flex"
+    class="w-full flex link-row-separator"
     :class="{
       'bg-greeny-100 dark:bg-greeny-900 hover:bg-greeny-200 hover:dark:bg-greeny-800':
         props.highlighted,
@@ -123,7 +150,7 @@ const singleClick = () => {
     }"
   >
     <div :class="sizes.checkbox">
-      <TableCheckboxCell v-model="checked" />
+      <TableCheckboxCell v-model="checked" :label="$t('common.selectRow', { name: link.name })" />
     </div>
 
     <button
@@ -133,11 +160,17 @@ const singleClick = () => {
     >
       <img
         name="thumbnail"
-        v-if="link.thumbnail"
-        :src="link.thumbnail"
+        v-if="thumbnail"
+        :src="thumbnail"
         :alt="linkName"
-        class="w-6 h-6 mr-2 rounded-md"
+        class="w-6 h-6 mr-2 rounded-md shrink-0"
       />
+      <span
+        v-else-if="thumbnailLoading"
+        name="thumbnail-placeholder"
+        class="inline-block w-6 h-6 mr-2 animate-pulse bg-paper-100 dark:bg-brownish-700 rounded-md"
+      />
+      <FileIconTile v-else :mime="link.file_mime" tile-class="w-6 h-6 mr-2" />
 
       <TruncatedSpan :text="linkName" />
 
@@ -152,18 +185,18 @@ const singleClick = () => {
       <TruncatedSpan :text="linkSize || '-'" />
     </div>
 
-    <div :class="sizes.createdAt" :title="`File created: ${fileCreatedAt}`">
+    <div :class="sizes.createdAt" :title="$t('links.table.fileCreated', { date: fileCreatedAt })">
       <TruncatedSpan :text="linkCreatedAt" />
     </div>
 
     <div :class="sizes.expiresAt" :title="linkExpiresAt">
-      <span v-if="isExpired" class="inline-block text-redish-200">expired</span>
+      <span v-if="isExpired" class="inline-block text-redish-700 dark:text-redish-100">{{ $t('links.table.expired') }}</span>
       <TruncatedSpan v-else :text="linkExpiresAt" />
     </div>
 
     <div :class="sizes.buttons">
       <BaseButton
-        title="View link"
+        :title="$t('links.table.viewLink')"
         :icon="mdiOpenInNew"
         color="dark"
         small
@@ -181,5 +214,13 @@ const singleClick = () => {
   -webkit-user-select: none;
   -ms-user-select: none;
   user-select: none;
+}
+
+.link-row-separator {
+  box-shadow: inset 0 -1px 0 0 rgba(120, 120, 120, 0.15);
+}
+
+.dark .link-row-separator {
+  box-shadow: inset 0 -1px 0 0 rgba(120, 120, 120, 0.1);
 }
 </style>

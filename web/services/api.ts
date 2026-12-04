@@ -1,5 +1,6 @@
 import type { WorkerErrorType } from '../types'
 import * as lscache from 'lscache'
+import { translateErrorCode } from '@/i18n'
 
 
 export type Query = {
@@ -88,7 +89,7 @@ export class ErrorResponse<B> extends Error {
    * Try to extract the message that backend has returned
    */
   _description(): string {
-    return this.body?.message || 'Unknown error'
+    return translateErrorCode(this.body?.message)
   }
 
   /**
@@ -118,7 +119,9 @@ export class ErrorResponse<B> extends Error {
         Array.isArray(validationErrors[key].errors) &&
         validationErrors[key].errors.length
       ) {
-        compiledErrors[key as string] = validationErrors[key].errors.join(', ')
+        compiledErrors[key as string] = validationErrors[key].errors
+          .map((code: string) => translateErrorCode(code))
+          .join(', ')
       }
     }
 
@@ -305,9 +308,12 @@ export default class Api {
   async download<T>(
     path: string,
     query?: Query,
-    body?: T | undefined
+    body?: T | undefined,
+    signal?: AbortSignal
   ): Promise<globalThis.Response> {
     const { request, fetchOptions } = Api.buildRequest('get', path, query, body, undefined, this)
+
+    if (signal) fetchOptions.signal = signal
 
     return fetch(decodeURIComponent(request.url), fetchOptions)
   }
@@ -365,7 +371,7 @@ export default class Api {
    * @throws
    */
   async make<B, R>(
-    method: 'get' | 'post' | 'put' | 'delete',
+    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
     path: string,
     query?: Query,
     body?: B,
@@ -394,8 +400,9 @@ export default class Api {
       /* empty */
     }
 
+
     // Here we'll try to refresh the session if the original request fails
-    if (res.status === 401 && skipRefresh !== true) {
+    if (res.status === 401 && skipRefresh !== true && !Api.isAuthVerdict(path)) {
       await this.refresh()
       return this.make(method, path, query, body, headers, true)
     }
@@ -439,8 +446,23 @@ export default class Api {
   /**
    * Build request parameters
    */
+  /**
+   * On these routes a 401 is the answer, not an expired session — there is no
+   * session yet to refresh. Replaying them is worse than useless: the OPAQUE
+   * login state is single-use, so the retry spends a consumed `login_id` and
+   * comes back `invalid_credentials`, burying the verdict the server actually
+   * gave (a wrong two-factor code, or a request for one).
+   */
+  static isAuthVerdict(path: string): boolean {
+    return (
+      path.startsWith('/api/auth/login') ||
+      path.startsWith('/api/auth/signature') ||
+      path.startsWith('/api/auth/register')
+    )
+  }
+
   static buildRequest<B>(
-    method: 'get' | 'post' | 'put' | 'delete',
+    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
     path: string,
     query?: Query,
     body?: B,
@@ -464,8 +486,14 @@ export default class Api {
       _headers['Content-Type'] = 'application/json'
     }
 
+    // fetch() normalizes GET, POST, PUT, DELETE, HEAD and OPTIONS to
+    // uppercase but deliberately leaves PATCH alone, and actix matches
+    // methods case-sensitively — so a lowercase 'patch' reaches the server
+    // as `patch` and misses the route entirely.
+    const verb = method.toUpperCase()
+
     const request: Request<B> = {
-      method,
+      method: verb,
       url,
       body,
       query,
@@ -476,7 +504,7 @@ export default class Api {
       cache: 'no-cache',
       credentials: 'include',
       headers: request.headers,
-      method,
+      method: verb,
       mode: 'cors',
       redirect: 'follow'
     }
@@ -489,6 +517,13 @@ export default class Api {
    */
   getHeaders(headers?: Headers): Headers {
     const _headers = headers || {}
+
+    // Identifies the caller so the server can refuse a client too old to
+    // write safely. No version: this bundle is compiled into the server
+    // binary that serves it, so it can never be the stale one — and a
+    // version here would be a number to keep in sync, which is a number to
+    // eventually get wrong.
+    _headers['X-Hoodik-Client'] = 'web'
 
     if (this.jwtToken) {
       _headers['Authorization'] = `Bearer ${this.jwtToken}`

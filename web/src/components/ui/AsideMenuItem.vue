@@ -31,7 +31,8 @@ const componentClass = computed(() => [
   props.isDropdownList ? 'py-3 px-6 text-sm' : 'py-3',
   hasColor.value
     ? getButtonColor(props.item.color, false, true)
-    : `${styleStore.asideMenuItemStyle} dark:text-brownish-300 dark:hover:text-white`
+    : `${styleStore.asideMenuItemStyle} dark:hover:text-white`,
+  props.item.class ?? ''
 ])
 
 const hasDropdown = computed(() => !!props.item.menu)
@@ -53,6 +54,7 @@ const menuClick = (event: Event) => {
       :to="item.to ?? null"
       :href="item.href ?? null"
       :target="item.target ?? null"
+      :rel="item.rel ?? null"
       class="flex cursor-pointer"
       :class="componentClass"
       @click="menuClick"

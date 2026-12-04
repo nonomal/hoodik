@@ -1,7 +1,8 @@
 [package]
 name = "hoodik"
-version = "1.7.0"
+version = "2.6.2"
 edition = "2021"
+rust-version = "1.91"
 authors = ["Tibor Hudik <hello@hudik.eu>"]
 readme = "../README.md"
 license-file = "../LICENSE.md"
@@ -10,15 +11,32 @@ default-run = "hoodik"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# Which app builds this server works with, published on `/api/liveness` so the
+# app can say "update me" or "update your server" itself instead of failing in
+# a way the user cannot interpret.
+#
+# Kept here rather than in source because it is release metadata: it belongs
+# next to the version it ships with, and that is the one number a release
+# already has to touch. `build.rs` lifts both into the binary.
+[package.metadata.compat]
+# Below this an app is refused outright. 2.6.0 is the first app that works
+# with this release; 2.5.0 keyed the search index.
+minimum_client_version = "2.6.0"
+# Below this everything still works; the app only nudges. Raising this is
+# cheap, raising the minimum breaks people, which is why they are separate.
+recommended_client_version = "2.6.0"
+
 [dependencies]
-openssl = { version = "0.10", features = ["vendored"] }
-log = "^0.4"
-env_logger = "^0.10"
-actix-web = { version = "^4", features = ["rustls"] }
-actix-cors = "0.6.3"
-reqwest = "^0.11"
-serde = "^1"
-serde_json = "^1"
+openssl = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }
+actix-web = { workspace = true, features = ["rustls-0_23"] }
+actix-cors = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+glob = { workspace = true }
 
 admin = { path = "../admin" }
 auth = { path = "../auth" }
@@ -27,20 +45,44 @@ context = { path = "../context" }
 cryptfns = { path = "../cryptfns" }
 entity = { path = "../entity" }
 error = { path = "../error" }
-fs = { path = "../fs" }
+fs = { path = "../fs", features = ["s3"] }
 links = { path = "../links" }
 migration = { path = "../migration" }
+shares = { path = "../shares" }
 storage = { path = "../storage" }
 
+# Only compiled for the `e2e-seed` legacy-account seeder (see [[bin]] below);
+# a normal build pulls in neither.
+sea-orm = { workspace = true, optional = true }
+util = { path = "../util", optional = true }
+
+[features]
+# Builds the dev-only `seed_legacy` binary. Never enabled by a release build.
+e2e-seed = ["dep:sea-orm", "dep:util"]
+
+# Legacy-account seeder for the browser migration test. Feature-gated so
+# `cargo build --release` never emits it — a public repo must not ship a tool
+# that mints RSA + bcrypt accounts.
+[[bin]]
+name = "seed_legacy"
+path = "src/seed_legacy.rs"
+required-features = ["e2e-seed"]
+
 [dev-dependencies]
-chrono = { version = "0.4.23", features = ["serde"] }
+actix-http = "3"
+chrono = { workspace = true }
+rand = "^0.8"
+sha2 = "0.10"
 auth = { path = "../auth", features = ["mock"] }
 context = { path = "../context", features = ["mock"] }
 cryptfns = { path = "../cryptfns", features = ["mock"] }
 email = { path = "../email", features = ["mock"] }
 links = { path = "../links", features = ["mock"] }
+shares = { path = "../shares", features = ["mock"] }
 storage = { path = "../storage", features = ["mock"] }
-settings = { path = "../settings", features = [] }
+settings = { path = "../settings", features = ["mock"] }
+transfer = { path = "../transfer" }
+util = { path = "../util" }
 
 # Configuration for metadata of the deb package
 [package.metadata.deb]
@@ -89,3 +131,7 @@ depends = "adduser, passwd, libc6 (>= 2.28)"
 
 [package.metadata.deb.variants.debian-bullseye-armv7-unknown-linux-gnueabihf]
 depends = "adduser, passwd, libc6 (>= 2.28)"
+
+[build-dependencies]
+# Build-only: reads the compat table above so it lives in one place.
+toml = "^0.8"

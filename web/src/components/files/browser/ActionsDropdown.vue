@@ -3,6 +3,7 @@ import type { AppFile } from 'types'
 import { mdiDotsVertical } from '@mdi/js'
 import ActionsButtons from './ActionsButtons.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts'
 import { ref, computed } from 'vue'
 import { vOnClickOutside } from '@vueuse/components'
 
@@ -23,8 +24,10 @@ const emits = defineEmits<{
   (event: 'remove', file: AppFile): void
   (event: 'details', file: AppFile): void
   (event: 'rename', file: AppFile): void
-  (event: 'link', file: AppFile): void
+  (event: 'sharing', file: AppFile): void
   (event: 'download', file: AppFile): void
+  (event: 'fork', file: AppFile): void
+  (event: 'leave', file: AppFile): void
   (event: 'update:modelValue', value: AppFile): void
 }>()
 
@@ -48,14 +51,24 @@ const details = () => {
   emits('details', file.value)
 }
 
-const link = () => {
-  close()
-  emits('link', file.value)
-}
-
 const download = () => {
   close()
   emits('download', file.value)
+}
+
+const sharing = () => {
+  close()
+  emits('sharing', file.value)
+}
+
+const fork = () => {
+  close()
+  emits('fork', file.value)
+}
+
+const leave = () => {
+  close()
+  emits('leave', file.value)
 }
 
 /**
@@ -95,26 +108,34 @@ const open = (event: MouseEvent) => {
     menu.value.removeAttribute('style')
   }
 
-  if (menuWidth.value + event.pageX >= window.innerWidth) {
-    menu.value.style.left = event.pageX - menuWidth.value + 2 + 'px'
-  } else {
-    menu.value.style.left = event.pageX - 2 + 'px'
+  // Keyboard activation fires a click at (0,0); anchor the menu to the
+  // trigger button instead so it doesn't open in the page corner.
+  let pageX = event.pageX
+  let pageY = event.pageY
+  if (!pageX && !pageY) {
+    const rect = tracker.value.getBoundingClientRect()
+    pageX = rect.left + window.scrollX + rect.width / 2
+    pageY = rect.top + window.scrollY + rect.height / 2
   }
 
-  if (menuHeight.value + event.pageY >= window.innerHeight) {
-    menu.value.style.top = event.pageY - menuHeight.value + 2 + 'px'
+  if (menuWidth.value + pageX >= window.innerWidth) {
+    menu.value.style.left = pageX - menuWidth.value + 2 + 'px'
   } else {
-    menu.value.style.top = event.pageY - 2 + 'px'
+    menu.value.style.left = pageX - 2 + 'px'
+  }
+
+  if (menuHeight.value + pageY >= window.innerHeight) {
+    menu.value.style.top = pageY - menuHeight.value + 2 + 'px'
+  } else {
+    menu.value.style.top = pageY - 2 + 'px'
   }
 
   menu.value.style.display = 'block'
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    close()
-  }
-})
+useKeyboardShortcuts([
+  { key: 'Escape', inEditable: true, inDialog: true, preventDefault: false, handler: close }
+])
 </script>
 <template>
   <div ref="tracker" v-on-click-outside="close" :class="props.class" :key="`${file.id}-tracker`">
@@ -125,6 +146,9 @@ window.addEventListener('keydown', (e) => {
         :icon="mdiDotsVertical"
         small
         :disabled="props.disabled"
+        :title="$t('common.actions')"
+        :aria-label="$t('common.actions')"
+        aria-haspopup="menu"
         @click="open"
         name="actions-dropdown"
       />
@@ -132,17 +156,19 @@ window.addEventListener('keydown', (e) => {
     <div
       ref="menu"
       :key="`${file.id}-menu`"
-      class="floating-menu bg-brownish-700 shadow-lg max-h-modal w-8/12 md:w-3/5 lg:w-2/5 xl:w-1/12 z-50 py-2 m-4"
+      class="floating-menu bg-white dark:bg-brownish-700 border border-paper-300 dark:border-brownish-600 rounded-md shadow-lg max-h-modal w-max min-w-[10rem] max-w-[16rem] z-50 py-2 m-4"
     >
       <ActionsButtons
         v-model="file"
         :hide-delete="hideDelete"
-        :share="share"
+        :share="props.share"
         @remove="remove"
         @details="details"
-        @link="link"
         @download="download"
         @rename="rename"
+        @sharing="sharing"
+        @fork="fork"
+        @leave="leave"
       />
     </div>
   </div>
@@ -155,6 +181,6 @@ window.addEventListener('keydown', (e) => {
   left: 0;
   margin: 0;
   padding: 0;
-  z-index: 1000000;
+  z-index: 50;
 }
 </style>

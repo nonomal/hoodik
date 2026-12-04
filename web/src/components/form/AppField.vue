@@ -6,16 +6,26 @@ import useClipboard from 'vue-clipboard3'
 const { toClipboard } = useClipboard()
 
 const originalClass =
-  'w-full px-4 py-2 text-gray-900 placeholder-gray-400 transition duration-150 ease-in-out bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-redish-500'
+  'w-full px-4 py-2 transition duration-150 ease-in-out rounded-lg ' +
+  'bg-white dark:bg-brownish-800 ' +
+  'border border-paper-300 dark:border-brownish-600 ' +
+  'text-brownish-900 dark:text-white ' +
+  'placeholder-brownish-100/60 dark:placeholder-brownish-400 ' +
+  'focus:outline-none focus:ring-2 focus:ring-offset-0 ' +
+  'focus:ring-redish-400/60 dark:focus:ring-redish-500/50 ' +
+  'focus:border-redish-400/50 dark:focus:border-redish-500/40'
 
 const props = defineProps<{
   name: string
   form?: FormType
   type?: 'text' | 'password' | undefined
+  autocomplete?: string | undefined
+  inputmode?: 'numeric' | undefined
   label?: string | undefined
   allowCopy?: boolean | undefined
   placeholder?: string | undefined
   disabled?: boolean | undefined
+  readonly?: boolean | undefined
   modelValue?: string | undefined
   required?: boolean | undefined
   error?: string
@@ -95,11 +105,11 @@ const copy = () => {
       </div>
       <div class="float-right w-1/2 mb-2" v-if="allowCopy">
         <button
-          class="float-right text-center justify-center text-xs text-gray-400"
-          :class="{ 'text-green-600': copied }"
+          class="float-right text-center justify-center text-xs text-brownish-200 dark:text-brownish-50"
+          :class="{ 'text-greeny-500 dark:text-greeny-300': copied }"
           @click.prevent="copy"
         >
-          {{ copied ? 'Saved in clipboard' : 'Copy to clipboard' }}
+          {{ copied ? $t('nav.clipboard.saved') : $t('nav.clipboard.copy') }}
         </button>
       </div>
     </div>
@@ -112,6 +122,7 @@ const copy = () => {
         as="textarea"
         v-model="model"
         :name="name"
+        :readonly="readonly"
         :disabled="disabled || form?.isSubmitting.value"
         ref="input"
         @input="update"
@@ -129,6 +140,8 @@ const copy = () => {
           @input="change"
           @change="change"
           :type="type || 'text'"
+          :autocomplete="autocomplete"
+          :inputmode="inputmode"
           :placeholder="placeholder || ''"
           :disabled="disabled || form?.isSubmitting.value"
           :autofocus="!!props.autofocus"
@@ -137,13 +150,13 @@ const copy = () => {
         />
       </Field>
     </div>
-    <div v-if="help" class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+    <div v-if="help" class="text-xs text-brownish-200 dark:text-brownish-50 mt-1">
       {{ help }}
     </div>
 
     <ErrorMessage
       :name="name"
-      class="block text-sm text-redish-700 dark:text-redish-500 ml-2 mb-[-1.25rem]"
+      class="block text-sm text-redish-700 dark:text-redish-100 ml-2 mb-[-1.25rem]"
     />
   </div>
 </template>

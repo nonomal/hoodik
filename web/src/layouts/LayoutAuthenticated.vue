@@ -16,6 +16,10 @@ import { store as cryptoStore } from '!/crypto'
 import SearchButton from '@/components/files/search/SearchButton.vue'
 import SearchModal from '@/components/files/search/SearchModal.vue'
 import ResendActivationNotification from './components/ResendActivationNotification.vue'
+import MigrationNoticeModal from '@/components/modals/MigrationNoticeModal.vue'
+import ConnectAppModal from '@/components/modals/ConnectAppModal.vue'
+import ReindexModal from '@/components/modals/ReindexModal.vue'
+import { useAuthedShareBootstrap } from '@/composables/useAuthedShareBootstrap'
 
 const router = useRouter()
 const route = useRoute()
@@ -25,8 +29,9 @@ const style = styleStore()
 await ensureAuthenticated(router, route)
 const crypto = cryptoStore()
 const login = loginStore()
+useAuthedShareBootstrap()
 
-const layoutAsidePadding = 'xl:pl-60'
+const layoutAsidePadding = 'xl:pl-72'
 
 const isAsideMobileExpanded = ref(false)
 const isAsideLgActive = ref(false)
@@ -52,13 +57,13 @@ const menuClick = (event: Event, item: NavBarItem) => {
     }"
   >
     <div
-      :class="[layoutAsidePadding, { 'ml-60 lg:ml-0': isAsideMobileExpanded }]"
-      class="pt-16 min-h-screen w-screen transition-position lg:w-auto bg-white dark:bg-brownish-800 dark:text-brownish-100"
+      :class="[layoutAsidePadding, { 'ml-72 lg:ml-0': isAsideMobileExpanded }]"
+      class="pt-16 min-h-screen w-screen transition-position lg:w-auto bg-paper-50 text-brownish-900 dark:bg-brownish-800 dark:text-dirty-white"
     >
       <NavBar
         v-if="login.authenticated"
         :menu="menuNavBar"
-        :class="[layoutAsidePadding, { 'ml-60 lg:ml-0': isAsideMobileExpanded }]"
+        :class="[layoutAsidePadding, { 'ml-72 lg:ml-0': isAsideMobileExpanded }]"
         @menu-click="menuClick"
       >
         <NavBarItemPlain
@@ -86,6 +91,13 @@ const menuClick = (event: Event, item: NavBarItem) => {
       <SearchModal :keypair="crypto.keypair" v-model="isSearchModalActive" />
 
       <ResendActivationNotification :authenticated="login.authenticated" />
+
+      <!-- Bottom of the modal stack on purpose: the re-index modal stays up
+           until acknowledged, and the one-time notices above it must stay
+           clickable while it waits. -->
+      <ReindexModal />
+      <MigrationNoticeModal />
+      <ConnectAppModal />
 
       <slot :authenticated="login.authenticated" :keypair="crypto.keypair" />
 

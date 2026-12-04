@@ -1,14 +1,21 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import Api from '!/api'
+import * as cryptfns from '!/cryptfns'
+import * as logger from '!/logger'
 import * as meta from './meta'
 import * as crypto from './crypto'
+import * as thumbnailCache from '!/storage/thumbnail-cache'
 import type { AppLink, CreateLink, EncryptedAppLink, KeyPair, AppFile } from 'types'
 
 export { meta, crypto }
 
 export const store = defineStore('links', () => {
   const loading = ref(false)
+  // Links the current key can't unwrap are omitted from the list rather than
+  // failing the page. Count them so the view can say so — a published link
+  // that silently isn't listed reads as deleted, and never gets revoked.
+  const undecryptable = ref(0)
 
   const items = ref<AppLink[]>([])
 
@@ -65,20 +72,6 @@ export const store = defineStore('links', () => {
   /**
    * Remove item from the list
    */
-  function takeItem(id: string): AppLink | null {
-    const index = items.value.findIndex((item) => item.id === id)
-    const item = items.value[index] || null
-
-    if (item) {
-      items.value = items.value.filter((item) => item.id !== id)
-    }
-
-    return item
-  }
-
-  /**
-   * Remove item from the list
-   */
   function hasItem(id: string): boolean {
     return items.value.findIndex((item) => item.id === id) !== -1
   }
@@ -126,7 +119,7 @@ export const store = defineStore('links', () => {
       throw new Error('Failed to create link')
     }
 
-    return crypto.decryptLinkRsa(response.body, kp)
+    return crypto.decryptOwnLink(response.body, kp)
   }
 
   /**
@@ -141,7 +134,7 @@ export const store = defineStore('links', () => {
   /**
    * Remove all the links on the selected list
    */
-  async function removeAll(kp: KeyPair, links: AppLink[]) {
+  async function removeAll(_kp: KeyPair, links: AppLink[]) {
     await Promise.all(
       links.map(async (link) => {
         await Api.delete(`/api/links/${link.id}`)
@@ -149,10 +142,7 @@ export const store = defineStore('links', () => {
       })
     )
 
-    items.value = []
     selected.value = []
-
-    await find(kp)
   }
 
   /**
@@ -165,7 +155,7 @@ export const store = defineStore('links', () => {
       expires_at = Math.floor(expiresAt.valueOf() / 1000)
     }
 
-    const link = takeItem(id)
+    const link = getItem(id)
 
     if (!link) {
       throw new Error('Failed to update link')
@@ -175,26 +165,97 @@ export const store = defineStore('links', () => {
       expires_at
     })
 
-    addItem({ ...link, expires_at })
+    const updated = { ...link, expires_at }
+    upsertItem(updated)
 
-    return { ...link, expires_at }
+    return updated
   }
 
   /**
-   * Load all the shared links for the user.
+   * Load all the public links the caller owns. The endpoint is owner-
+   * scoped — public links are entirely owner-side.
    */
   async function find(kp: KeyPair): Promise<void> {
     loading.value = true
 
     const encryptedLinks = await meta.all()
 
-    const links = await Promise.all(encryptedLinks.map((link) => crypto.decryptLinkRsa(link, kp)))
+    // Decrypt per link and drop the ones that fail rather than rejecting the
+    // whole list: a single link the current key can't unwrap (e.g. wrapped
+    // under a superseded key) must not blank the page for every other link.
+    const links = await Promise.all(
+      encryptedLinks.map(async (link) => {
+        try {
+          return await crypto.decryptOwnLink(link, kp)
+        } catch (err) {
+          logger.warn(`[links] omitting undecryptable link ${link.id}`, err)
+          return null
+        }
+      })
+    )
+
+    undecryptable.value = links.filter((link) => link === null).length
 
     for (const link of links) {
-      upsertItem(link)
+      if (link) upsertItem(link)
     }
 
     loading.value = false
+  }
+
+  /**
+   * In-flight thumbnail fetches keyed by link id, collapsing concurrent
+   * requests from rows that mount in the same tick.
+   */
+  const thumbnailFetches = new Map<string, Promise<string | undefined>>()
+
+  /**
+   * Fetch and decrypt a link's thumbnail on demand. The owner's listing
+   * projects the blob away and only advertises `has_thumbnail`; the
+   * ciphertext comes from the localStorage cache when a previous session
+   * already fetched it, or from the public metadata route otherwise, and
+   * decrypts with the link key already unwrapped on the row. Link
+   * thumbnails are immutable snapshots, so cache entries never go stale.
+   */
+  async function loadThumbnail(link: AppLink): Promise<string | undefined> {
+    if (link.thumbnail) return link.thumbnail
+
+    const cached = getItem(link.id)
+    if (cached?.thumbnail) return cached.thumbnail
+
+    if (!link.has_thumbnail || !link.link_key) return undefined
+
+    const pending = thumbnailFetches.get(link.id)
+    if (pending) return pending
+
+    const fetched = (async () => {
+      const cacheKey = `link:${link.id}`
+      const cachedCiphertext = thumbnailCache.get(cacheKey)
+      const encrypted =
+        cachedCiphertext ?? (await meta.encryptedMetadata(link.id)).encrypted_thumbnail
+      if (!encrypted) return undefined
+
+      const thumbnail = await cryptfns.cipher.decryptString(
+        crypto.LINK_CIPHER,
+        encrypted,
+        link.link_key
+      )
+      if (!cachedCiphertext) {
+        thumbnailCache.put(cacheKey, undefined, encrypted)
+      }
+
+      const existing = getItem(link.id)
+      if (existing) updateItem({ ...existing, thumbnail })
+
+      return thumbnail
+    })()
+
+    thumbnailFetches.set(link.id, fetched)
+    try {
+      return await fetched
+    } finally {
+      thumbnailFetches.delete(link.id)
+    }
   }
 
   /**
@@ -215,21 +276,30 @@ export const store = defineStore('links', () => {
   }
 
   /**
-   * Download the link data for viewing in the browser.
+   * Fetch and decrypt the link content client-side, per chunk. The link key
+   * comes from the URL fragment and never leaves the browser; the server only
+   * ever streams ciphertext.
    */
-  async function download(id: string, key: string): Promise<Response> {
+  async function download(
+    id: string,
+    key: string,
+    onBytes?: (bytes: number) => void
+  ): Promise<Uint8Array> {
     const link = await get(id, key)
-
-    return await meta.download(link.id, key)
+    return await meta.downloadAndDecrypt(link, onBytes)
   }
 
   /**
-   * Pass on the request to form download
+   * Decrypt the link content client-side and save it under the real filename
+   * from the decrypted link metadata.
    */
-  async function formDownload(id: string, key: string): Promise<void> {
+  async function formDownload(
+    id: string,
+    key: string,
+    onBytes?: (bytes: number) => void
+  ): Promise<void> {
     const link = await get(id, key)
-
-    await meta.formDownload(link.id, key)
+    await meta.saveDecrypted(link, onBytes)
   }
 
   return {
@@ -242,17 +312,18 @@ export const store = defineStore('links', () => {
     get,
     getItem,
     hasItem,
+    loadThumbnail,
     remove,
     removeAll,
     removeItem,
     selectAll,
     selectOne,
-    takeItem,
     updateItem,
     upsertItem,
     deselectAll,
     selected,
     items,
-    loading
+    loading,
+    undecryptable
   }
 })

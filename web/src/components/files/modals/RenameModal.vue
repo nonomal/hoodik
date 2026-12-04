@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import CardBoxModal from '@/components/ui/CardBoxModal.vue'
+import FormError from '@/components/ui/FormError.vue'
 import { AppForm, AppField } from '@/components/form'
 import * as yup from 'yup'
 import type { ErrorResponse } from '!/api'
 import type { AppFile, CryptoStore, FilesStore } from 'types'
+import { humanizeError } from '!/index'
 
 const props = defineProps<{
   modelValue?: AppFile | undefined
@@ -13,6 +16,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits(['update:modelValue', 'cancel', 'confirm'])
+
+const { t } = useI18n()
 
 const file = computed({
   get() {
@@ -32,20 +37,20 @@ const init = () => {
       name: file.value?.name
     },
     validationSchema: yup.object().shape({
-      name: yup.string().required('New name is required')
+      name: yup.string().required(t('files.rename.nameRequired'))
     }),
     onSubmit: async (values: { name: string }, ctx: any) => {
       try {
         if (!file.value) throw new Error('File not found')
 
-        await props.Storage.rename(props.Crypto.keypair, file.value, values.name)
+        const renamed = await props.Storage.rename(props.Crypto.keypair, file.value, values.name)
         ctx.resetForm()
-        emit('confirm')
+        emit('confirm', renamed)
         emit('update:modelValue', undefined)
       } catch (err) {
         const error = err as ErrorResponse<unknown>
         config.value.initialErrors = error.validation || {}
-        errorMessage.value = error.description
+        errorMessage.value = humanizeError(err)
       }
     }
   }
@@ -59,18 +64,24 @@ watch(() => props.modelValue, init, { immediate: true })
     <CardBoxModal
       :modelValue="!!file"
       @update:modelValue="$emit('update:modelValue', $event ? file : undefined)"
-      :title="`Rename a ${file?.mime === 'dir' ? 'directory' : 'file'}`"
+      :title="
+        file?.mime === 'dir' ? $t('files.rename.directoryTitle') : $t('files.rename.fileTitle')
+      "
       button="info"
-      buttonLabel="Rename"
+      :buttonLabel="$t('common.rename')"
       has-cancel
       @cancel="$emit('cancel')"
       :form="form"
     >
-      <p v-if="errorMessage" class="text-sm text-redish-900 dark:text-redish-200">
-        {{ errorMessage }}
-      </p>
+      <FormError v-if="errorMessage">{{ errorMessage }}</FormError>
 
-      <AppField :form="form" label="Name" name="name" placeholder="new name" autofocus />
+      <AppField
+        :form="form"
+        :label="$t('common.name')"
+        name="name"
+        :placeholder="$t('files.rename.namePlaceholder')"
+        autofocus
+      />
     </CardBoxModal>
   </AppForm>
 </template>

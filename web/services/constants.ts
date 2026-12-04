@@ -48,14 +48,20 @@ export const MAX_UPLOAD_RETRIES = 3
 /**
  * Uploading multiple chunks at once, this is only done when
  * the web worker is uploading your file.
+ *
+ * Also the budget the upload queue shares between files: one large file uses
+ * all of it, while up to this many single-chunk files upload side by side.
+ * Matches `CONCURRENT_UPLOADS_IN_FLIGHT` in the transfer crate.
  */
 export const CONCURRENT_CHUNKS_UPLOAD = 8
 
 /**
- * Number of files that will be running the upload at the same time,
- * during testing, best outcome was having only one file running.
+ * Number of files being prepared for the upload queue at the same time
+ * (name lookup, thumbnail, encrypted metadata create). Each one is a couple of
+ * round trips, so doing them one by one made queueing thousands of small
+ * files slower than uploading them.
  */
-export const FILES_UPLOADING_AT_ONE_TIME = 1
+export const FILES_PREPARED_AT_ONE_TIME = 4
 
 /**
  * How long will the finished upload be kept in the status bar
@@ -81,5 +87,23 @@ export const KEEP_FINISHED_DOWNLOADS_FOR_MINUTES = 15
 /**
  * Preview constants
  */
-export const PREVIEW_MIME_TYPES = ['image/jpg', 'image/jpeg', 'image/png', 'image/gif', 'image/bmp']
+export const PREVIEW_MIME_TYPES = ['image/jpg', 'image/jpeg', 'image/png', 'image/gif', 'image/bmp', 'image/heic', 'image/heif']
+export const TEXT_MIME_TYPES = ['text/markdown', 'text/x-markdown']
 export const IMAGE_THUMBNAIL_SIZE_PX = 200
+
+export const VIDEO_MIME_TYPES = [
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'video/quicktime',
+  'video/x-msvideo',
+  'video/x-matroska',
+]
+export const VIDEO_THUMBNAIL_SIZE_PX = 200
+
+/**
+ * Synthetic folder id for the recipient-side "Shared with me" root. Client
+ * only — the server has no row for it. Lives here so leaf consumers (the
+ * router) don't drag the whole storage barrel into the entry chunk.
+ */
+export const SHARED_WITH_ME_DIR_ID = '__shared_with_me__'

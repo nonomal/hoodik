@@ -1,21 +1,41 @@
-import { meta } from '..'
-import * as sync from './sync'
-import { defineStore } from 'pinia'
 import * as logger from '!/logger'
+import { defineStore } from 'pinia'
+import { evictChunkUrls } from './direct'
+import { downloadAsZip, pickSaveTarget, saveBlob } from './folder'
+import * as sync from './sync'
 
+import { ref } from 'vue'
+import { errorIntoWorkerError, localDateFromUtcString, utcStringFromLocal, uuidv4 } from '../..'
 import type {
+  AppFile,
   DownloadAppFile,
   DownloadProgressFunction,
   FilesStore,
   IntervalType,
-  AppFile,
   QueueStore
 } from '../../../types'
-import type { KeyPair } from 'types'
-import { errorIntoWorkerError, localDateFromUtcString, utcStringFromLocal, uuidv4 } from '../..'
 import { FILES_DOWNLOADING_AT_ONE_TIME, KEEP_FINISHED_DOWNLOADS_FOR_MINUTES } from '../../constants'
-import { ref } from 'vue'
 import { startFileDownload } from '../workers'
+
+// The browser row only needs to track transfer state coarsely — byte-level
+// smoothness lives in the queue UI. Syncing the reactive listing on every
+// chunk event re-sorted the open folder many times a second mid-transfer.
+const lastRowSync = new Map<string, number>()
+
+function shouldSyncRow(id: string, terminal: boolean): boolean {
+  if (terminal) {
+    lastRowSync.delete(id)
+    return true
+  }
+
+  const now = Date.now()
+  if (now - (lastRowSync.get(id) || 0) < 500) {
+    return false
+  }
+
+  lastRowSync.set(id, now)
+  return true
+}
 
 export const store = defineStore('download', () => {
   /**
@@ -26,8 +46,11 @@ export const store = defineStore('download', () => {
 
     logger.debug('Starting download queue')
 
-    const tracker = (file: DownloadAppFile, chunkBytes: number) =>
-      progress(storage, file, chunkBytes)
+    const tracker = (
+      file: DownloadAppFile,
+      chunkBytes: number,
+      stage?: 'downloading' | 'processing'
+    ) => progress(storage, file, chunkBytes, undefined, stage)
 
     return setInterval(async () => {
       if (active.value) {
@@ -62,16 +85,53 @@ export const store = defineStore('download', () => {
   const active = ref(false)
 
   /**
+   * Downloads the user cancelled, by id. Reports for these are dropped: see
+   * the guard at the top of `progress`.
+   */
+  const cancelled = new Set<string>()
+
+  /**
+   * Cancelled folder runs by temporaryId.
+   */
+  const cancelledRuns = new Set<string>()
+
+  /**
+   * Keyed by `temporaryId`.
+   */
+  const saveTargets = new Map<string, FileSystemFileHandle>()
+
+  /**
    * Create function that will track the progress
    */
   async function progress(
     storage: FilesStore,
     file: DownloadAppFile,
     chunkBytes: number,
-    error?: any
+    error?: any,
+    stage?: 'downloading' | 'processing'
   ) {
+    if (file.temporaryId && cancelledRuns.has(file.temporaryId)) {
+      return
+    }
+
+    // Chunk fetches already in flight settle after the cancel reaches the
+    // worker, and each one reports. The worker's copy of the file never
+    // learned about the cancel, so without this the transfer the user just
+    // stopped climbs back into the running list until the cancellation error
+    // happens to arrive.
+    if (cancelled.has(file.id)) {
+      running.value = running.value.filter((f) => f.id !== file.id)
+
+      return
+    }
+
     if (error) {
       file.error = error
+      logger.error(`File "${file.name}" download failed:`, error)
+      // The failure may be a stale manifest — URLs signed for a version that
+      // another session has since replaced. Dropping it costs one refetch on
+      // the next attempt; keeping it pins every retry to the same failure.
+      evictChunkUrls(file.id)
       setFailed(file)
       return
     }
@@ -87,27 +147,31 @@ export const store = defineStore('download', () => {
     const currentFileId = file.file_id || null
     const currentDirId = storage?.dir?.id || null
 
-    if (storage && currentFileId === currentDirId) {
+    // A folder entry carries the archive's size, which its row must not adopt.
+    if (
+      storage &&
+      file.mime !== 'dir' &&
+      currentFileId === currentDirId &&
+      shouldSyncRow(file.id, !!file.error)
+    ) {
       storage.upsertItem(file)
     }
 
-    /// Get the index of downloading file if it exists
-    const index = running.value.findIndex((f) => f.id === file.id)
+    // Remove any existing entry so we can re-insert at the front without duplicates.
+    running.value = running.value.filter((f) => f.id !== file.id)
 
-    if (index === -1) {
-      logger.debug(`File ${file.name} not found in the downloading list, adding...`)
+    // `chunkBytes` coming from the worker is `bytes_downloaded` (cumulative received bytes),
+    // not a delta. Treat it as an absolute value to avoid double-counting and premature "done".
+    file.downloadedBytes = chunkBytes
+    file.stage = stage
 
-      // File hasn't been found in the downloading list so we add it
-      running.value.push(file)
-    }
-
-    const item = running.value.splice(index, 1)[0]
-    file.downloadedBytes = (item.downloadedBytes || 0) + chunkBytes
-
-    // If the file has been finished, we will remove it from the downloading list
-    // and move it to the done list
-    if (file.downloadedBytes >= (file.size || 0)) {
-      logger.debug(`File ${file.name} has finished downloading, pushing to the done list...`)
+    // Staged (worker) transfers stay in the running list until `finish`
+    // moves them out — bytes reaching the total only means the pipeline
+    // is done receiving, not that the blob has reached the browser. The
+    // stage-less path keeps the old size check as its only completion
+    // signal.
+    if (!stage && file.downloadedBytes >= (file.size || 0)) {
+      logger.debug(`File "${file.name}" finished downloading`)
 
       file.finished_downloading_at = utcStringFromLocal(new Date())
       done.value.push(file)
@@ -115,8 +179,25 @@ export const store = defineStore('download', () => {
       return
     }
 
-    // Update the file in the downloading list
+    // Keep the active download at the front of the list.
     running.value.unshift(file)
+  }
+
+  /**
+   * The blob has been handed to the browser — the moment the transfer is
+   * genuinely complete for the user.
+   */
+  function finish(file: DownloadAppFile) {
+    if (done.value.some((f) => f.temporaryId === file.temporaryId)) {
+      return
+    }
+
+    running.value = running.value.filter((f) => f.id !== file.id)
+
+    file.stage = undefined
+    file.downloadedBytes = file.size
+    file.finished_downloading_at = utcStringFromLocal(new Date())
+    done.value.push(file)
   }
 
   /**
@@ -135,7 +216,21 @@ export const store = defineStore('download', () => {
         // We don't wait for this promise, it will be left to run in the background
         Promise.all(
           batch.map((file) => {
-            download(file, queue, progress).catch((err) => {
+            const transfer =
+              file.mime === 'dir'
+                ? downloadFolder(
+                    file,
+                    progress,
+                    () => cancelledRuns.has(file.temporaryId as string),
+                    saveTargets.get(file.temporaryId as string)
+                  ).then(() => {
+                    saveTargets.delete(file.temporaryId as string)
+                  })
+                : download(file, queue, progress)
+
+            transfer.catch((err) => {
+              // Already listed as failed by `cancel`.
+              if (file.temporaryId && cancelledRuns.has(file.temporaryId)) return
               setFailed({ ...file, error: errorIntoWorkerError(err) })
             })
           })
@@ -185,14 +280,56 @@ export const store = defineStore('download', () => {
       }
     }
 
+    // Otherwise `progress` would drop the retried transfer's reports.
+    cancelled.delete(file.id)
+
+    if (file.temporaryId && cancelledRuns.has(file.temporaryId)) {
+      const target = saveTargets.get(file.temporaryId)
+      saveTargets.delete(file.temporaryId)
+      file = { ...file, temporaryId: uuidv4() }
+      if (target) saveTargets.set(file.temporaryId as string, target)
+    }
+
     waiting.value.push(file)
   }
 
   /**
-   * Add new file to the download queue
+   * Add new file or folder to the download queue
    */
   async function push(file: AppFile) {
-    return waiting.value.push({ ...file, temporaryId: uuidv4() })
+    cancelled.delete(file.id)
+    const entry: DownloadAppFile = { ...file, temporaryId: uuidv4() }
+
+    return file.mime === 'dir' ? queueArchive(entry, [file]) : waiting.value.push(entry)
+  }
+
+  async function pushArchive(items: AppFile[]) {
+    const entry = {
+      id: `archive:${uuidv4()}`,
+      name: archiveName(),
+      mime: 'dir',
+      size: 0,
+      chunks: 0,
+      temporaryId: uuidv4()
+    } as DownloadAppFile
+
+    return queueArchive(entry, items)
+  }
+
+  async function queueArchive(entry: DownloadAppFile, items: AppFile[]) {
+    const name = `${entry.name || 'download'}.zip`
+    const target = await pickSaveTarget(name)
+    if (target === null) return
+
+    if (target) {
+      saveTargets.set(entry.temporaryId as string, target)
+    }
+
+    return waiting.value.push({
+      ...entry,
+      name: target?.name || name,
+      items: items.map((item) => ({ ...item }))
+    })
   }
 
   /**
@@ -204,13 +341,25 @@ export const store = defineStore('download', () => {
     }
 
     file.cancel = true
+    cancelled.add(file.id)
+    if (file.mime === 'dir' && file.temporaryId) {
+      cancelledRuns.add(file.temporaryId)
+    }
 
     if ('DOWNLOAD' in window) {
       window.DOWNLOAD.postMessage({ type: 'cancel', kind: 'download', id: file.id })
     }
+
+    // Listed as failed here rather than when the worker gets round to saying
+    // so, because every report after this one is ignored.
+    running.value = running.value.filter((f) => f.id !== file.id)
+    if (!failed.value.some((f) => f.id === file.id)) {
+      failed.value.push(file)
+    }
   }
 
   return {
+    finish,
     waiting,
     running,
     failed,
@@ -220,6 +369,7 @@ export const store = defineStore('download', () => {
     start,
     retry,
     push,
+    pushArchive,
     progress
   }
 })
@@ -250,19 +400,51 @@ export async function download(
   }
 }
 
+function archiveName(date = new Date()): string {
+  const pad = (n: number) => `${n}`.padStart(2, '0')
+  const day = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`
+  const time = `${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+
+  return `download-${day}T${time}`
+}
+
 /**
- * Get the file and the files content decrypt the file and its content
+ * Every report before the last carries a stage: `size` is unknown until the
+ * tree is walked, and a stage-less report reaching it marks the entry done.
  */
-export async function get(file: AppFile | string, kp: KeyPair): Promise<AppFile> {
-  if (typeof file === 'string') {
-    file = await meta.get(kp, file)
+export async function downloadFolder(
+  file: DownloadAppFile,
+  progress: DownloadProgressFunction,
+  isCancelled: () => boolean,
+  saveTarget?: FileSystemFileHandle
+): Promise<void> {
+  // Lazy, to keep the crypto module's wasm out of this module's static graph.
+  const { store: cryptoStore } = await import('../../crypto')
+  const keypair = cryptoStore().keypair
+  if (!keypair?.input) {
+    throw new Error('Cannot download a folder without an unlocked keypair')
   }
 
-  if (!file.key) {
-    throw new Error("File doesn't have a key, cannot decrypt the data, file is unrecoverable")
+  file.started_download_at = utcStringFromLocal()
+
+  // Streaming to a picked file spares holding the whole archive in memory.
+  const target = saveTarget ? await saveTarget.createWritable() : undefined
+
+  const archive = await downloadAsZip(keypair, file.items ?? [], {
+    isCancelled,
+    target,
+    onProgress: (stage, bytes, totalBytes) => {
+      file.size = totalBytes
+      progress(file, bytes, stage)
+    }
+  })
+
+  if (!archive) return
+
+  if (archive.blob) {
+    saveBlob(archive.blob, file.name || 'download.zip')
   }
 
-  file.data = await sync.downloadAndDecrypt(file)
-
-  return file
+  file.size = archive.size
+  await progress(file, archive.size)
 }

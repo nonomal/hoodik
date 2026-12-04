@@ -2,44 +2,50 @@ import * as api from './api'
 import * as auth from './auth'
 import * as crypto from './cryptfns'
 export { auth, crypto, api }
-import { parseISO, format as f } from 'date-fns'
+import { parseISO, format as f, formatDistanceStrict } from 'date-fns'
 import type { WorkerErrorType } from '../types'
 import type { ErrorResponse } from './api'
-import { notify } from '@kyvg/vue3-notification'
+import { i18n, currentDateFnsLocale, currentLocale } from '@/i18n'
+import * as logger from './logger'
+
+export { humanizeError, errorNotification, notification } from './notify'
 
 const DATE_FORMAT = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
-
-/**
- * Unify way to handle every kind of error as an error notification
- */
-export function errorNotification(error: string | Error | ErrorResponse<any> | unknown) {
-  if (typeof error === 'string') {
-    return notification(error ?? 'Something went wrong', undefined, 'error')
-  }
-
-  notification((error as Error).message, (error as ErrorResponse<any>).description, 'error')
-}
-
-/**
- * Regular notification sender
- */
-export function notification(
-  title: string,
-  text?: string,
-  type: 'success' | 'error' | 'info' = 'info'
-) {
-  notify({
-    type,
-    title,
-    text
-  })
-}
 
 /**
  * Async/Await setTimeout
  */
 export function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
+ * Keep at most `limit` tasks running at once.
+ *
+ * `run` resolves once the task has started, not finished, so a loop that
+ * awaits it can keep producing work (creating folders, say) while earlier
+ * tasks are still in flight. Tasks own their errors: one that throws is
+ * logged and its slot freed.
+ */
+export function concurrencyLimit(limit: number) {
+  const inFlight = new Set<Promise<void>>()
+
+  return {
+    async run(task: () => Promise<void>) {
+      while (inFlight.size >= limit) {
+        await Promise.race(inFlight)
+      }
+
+      const running: Promise<void> = task()
+        .catch((err) => logger.error('[concurrencyLimit] task failed:', err))
+        .finally(() => inFlight.delete(running))
+      inFlight.add(running)
+    },
+
+    async settled() {
+      await Promise.all(inFlight)
+    }
+  }
 }
 
 /**
@@ -127,7 +133,7 @@ export function format(date: Date | string | number, formatString?: string): str
     date = localDateFromUtcString(date)
   }
 
-  return f(date, formatString || DATE_FORMAT)
+  return f(date, formatString || DATE_FORMAT, { locale: currentDateFnsLocale() })
 }
 
 /**
@@ -139,6 +145,35 @@ export function formatPrettyDate(date: Date | string | number): string {
   }
 
   return format(date, 'MMM do yyyy, HH:mm')
+}
+
+/**
+ * Render a unix timestamp as a relative phrase ("2 minutes ago",
+ * "yesterday") when the event is recent, falling back to the absolute
+ * pretty date for older events. Used by the audit log where the typical
+ * reader cares about "did this just happen" first and the exact wall
+ * clock time second.
+ */
+export function formatRelative(unixSeconds: number, now: number = Date.now() / 1000): string {
+  const delta = Math.max(0, now - unixSeconds)
+  if (delta < 60) return i18n.global.t('time.justNow')
+  if (delta < 7 * 86400) {
+    return formatDistanceStrict(new Date(unixSeconds * 1000), new Date(now * 1000), {
+      addSuffix: true,
+      locale: currentDateFnsLocale()
+    })
+  }
+  return formatPrettyDate(unixSeconds)
+}
+
+function sized(value: number, unit: 'B' | 'KB' | 'MB' | 'GB'): string {
+  const fractionDigits = Number.isInteger(Math.round(value * 100) / 100) ? 0 : 2
+  const formatted = new Intl.NumberFormat(currentLocale(), {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits
+  }).format(value)
+
+  return `${formatted} ${i18n.global.t(`size.${unit}`)}`
 }
 
 /**
@@ -154,12 +189,12 @@ export function formatSize(b?: number | string, unit?: 'B' | 'KB' | 'MB' | 'GB')
     }
 
     if (typeof sizes[unit] !== 'undefined') {
-      return `${(sizes[unit] as number).toFixed(2)} ${unit}`
+      return sized(sizes[unit] as number, unit)
     }
   }
 
   if (b === undefined || b === null) {
-    return '0 B'
+    return `0 ${i18n.global.t('size.B')}`
   }
 
   if (typeof b === 'string') {
@@ -167,24 +202,22 @@ export function formatSize(b?: number | string, unit?: 'B' | 'KB' | 'MB' | 'GB')
   }
 
   if (b < 1024) {
-    return `${b.toFixed(2)} B`
+    return sized(b, 'B')
   }
 
   const kb = b / 1024
 
   if (kb < 1024) {
-    return `${kb.toFixed(2)} KB`
+    return sized(kb, 'KB')
   }
 
   const mb = b / 1024 / 1024
 
   if (mb < 1024) {
-    return `${mb.toFixed(2)} MB`
+    return sized(mb, 'MB')
   }
 
-  const gb = b / 1024 / 1024 / 1024
-
-  return `${gb.toFixed(2)} GB`
+  return sized(b / 1024 / 1024 / 1024, 'GB')
 }
 
 /**

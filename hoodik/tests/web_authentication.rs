@@ -5,10 +5,7 @@ use std::{str::FromStr, time::Duration};
 
 use actix_web::{cookie::Expiration, http::StatusCode, test};
 use auth::{
-    data::{
-        authenticated::Authenticated, create_user::CreateUser, credentials::Credentials,
-        signature::Signature,
-    },
+    data::{authenticated::Authenticated, credentials::Credentials, signature::Signature},
     mock::generate_fingerprint_nonce,
 };
 use context::SenderContract;
@@ -18,44 +15,24 @@ use hoodik::server;
 async fn test_registration_and_login() {
     let context = context::Context::mock_sqlite().await;
 
-    let private = cryptfns::rsa::private::generate().unwrap();
-    let public = cryptfns::rsa::public::from_private(&private).unwrap();
-    let public_string = cryptfns::rsa::public::to_string(&public).unwrap();
-    let private_string = cryptfns::rsa::private::to_string(&private).unwrap();
-    let fingerprint = cryptfns::rsa::fingerprint(public).unwrap();
+    let app = test::init_service(server::app(context.clone())).await;
 
-    let encrypted_secret = "some-random-encrypted-secret".to_string();
-
-    let mut app = test::init_service(server::app(context.clone())).await;
-
-    let req = test::TestRequest::post()
-        .uri("/api/auth/register")
-        .set_json(&CreateUser {
-            email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
-            secret: None,
-            token: None,
-            pubkey: Some(public_string.clone()),
-            fingerprint: Some(fingerprint.clone()),
-            encrypted_private_key: Some(encrypted_secret.clone()),
-            invitation_id: None,
-        })
-        .to_request();
-
-    let resp = test::call_service(&mut app, req).await;
-
-    assert_eq!(resp.status(), StatusCode::CREATED);
+    // Password + RSA-signature login are the pre-migration paths, so this drives
+    // a seeded legacy account through both.
+    let owner = helpers::seed_legacy_user(&context.db, "john@doe.com").await;
+    let fingerprint = owner.rsa_fingerprint.clone();
+    let private_string = owner.rsa_private.clone();
 
     let req = test::TestRequest::post()
         .uri("/api/auth/login")
         .set_json(&Credentials {
             email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
+            password: Some(helpers::LEGACY_PASSWORD.to_string()),
             token: None,
         })
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
 
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -67,11 +44,12 @@ async fn test_registration_and_login() {
         .set_json(&Signature {
             fingerprint: Some(fingerprint.clone()),
             signature: Some(signature),
+            ..Default::default()
         })
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
-    let (jwt, refresh) = helpers::extract_cookies(&resp.headers());
+    let resp = test::call_service(&app, req).await;
+    let (jwt, refresh) = helpers::extract_cookies(resp.headers());
 
     assert_eq!(resp.status(), StatusCode::OK);
     // println!("{:?}", &resp.headers());
@@ -84,10 +62,10 @@ async fn test_registration_and_login() {
         .cookie(refresh.unwrap())
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
     let status = resp.status();
 
-    let (jwt, _refresh) = helpers::extract_cookies(&resp.headers());
+    let (jwt, _refresh) = helpers::extract_cookies(resp.headers());
 
     // let body = test::read_body(resp).await;
     // let body_str = String::from_utf8_lossy(&body).to_string();
@@ -100,7 +78,7 @@ async fn test_registration_and_login() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
     let status = resp.status();
 
     assert_eq!(status, StatusCode::OK);
@@ -110,9 +88,9 @@ async fn test_registration_and_login() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
     let status = resp.status();
-    let (jwt, refresh) = helpers::extract_cookies(&resp.headers());
+    let (jwt, refresh) = helpers::extract_cookies(resp.headers());
 
     // let body = test::read_body(resp).await;
     // let body_str = String::from_utf8_lossy(&body).to_string();
@@ -139,30 +117,15 @@ async fn test_registration_and_login() {
 async fn test_register_and_verify_user_email() {
     let context = context::Context::add_mock_sender(context::Context::mock_sqlite().await);
 
-    let private = cryptfns::rsa::private::generate().unwrap();
-    let public = cryptfns::rsa::public::from_private(&private).unwrap();
-    let public_string = cryptfns::rsa::public::to_string(&public).unwrap();
-    let fingerprint = cryptfns::rsa::fingerprint(public).unwrap();
+    let app = test::init_service(server::app(context.clone())).await;
 
-    let encrypted_secret = "some-random-encrypted-secret".to_string();
-
-    let mut app = test::init_service(server::app(context.clone())).await;
-
+    let body = helpers::build_curve25519_register_body(&app, "john@doe.com").await;
     let req = test::TestRequest::post()
         .uri("/api/auth/register")
-        .set_json(&CreateUser {
-            email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
-            secret: None,
-            token: None,
-            pubkey: Some(public_string.clone()),
-            fingerprint: Some(fingerprint.clone()),
-            encrypted_private_key: Some(encrypted_secret.clone()),
-            invitation_id: None,
-        })
+        .set_json(&body)
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
 
     assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -180,7 +143,7 @@ async fn test_register_and_verify_user_email() {
         .uri(format!("/api/auth/action/activate-email/{id}").as_str())
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
+    let resp = test::call_service(&app, req).await;
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = test::read_body(resp).await;
@@ -195,31 +158,16 @@ async fn test_claims_can_expire() {
     let mut context = context::Context::mock_sqlite().await;
     context.config.auth.short_term_session_duration_seconds = 1;
 
-    let private = cryptfns::rsa::private::generate().unwrap();
-    let public = cryptfns::rsa::public::from_private(&private).unwrap();
-    let public_string = cryptfns::rsa::public::to_string(&public).unwrap();
-    let fingerprint = cryptfns::rsa::fingerprint(public).unwrap();
+    let app = test::init_service(server::app(context.clone())).await;
 
-    let encrypted_secret = "some-random-encrypted-secret".to_string();
-
-    let mut app = test::init_service(server::app(context.clone())).await;
-
+    let body = helpers::build_curve25519_register_body(&app, "john@doe.com").await;
     let req = test::TestRequest::post()
         .uri("/api/auth/register")
-        .set_json(&CreateUser {
-            email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
-            secret: None,
-            token: None,
-            pubkey: Some(public_string.clone()),
-            fingerprint: Some(fingerprint.clone()),
-            encrypted_private_key: Some(encrypted_secret.clone()),
-            invitation_id: None,
-        })
+        .set_json(&body)
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
-    let (jwt, _) = helpers::extract_cookies(&resp.headers());
+    let resp = test::call_service(&app, req).await;
+    let (jwt, _) = helpers::extract_cookies(resp.headers());
 
     assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -230,7 +178,7 @@ async fn test_claims_can_expire() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
@@ -240,31 +188,16 @@ async fn test_expired_session_can_be_refreshed() {
     let mut context = context::Context::mock_sqlite().await;
     context.config.auth.short_term_session_duration_seconds = 1;
 
-    let private = cryptfns::rsa::private::generate().unwrap();
-    let public = cryptfns::rsa::public::from_private(&private).unwrap();
-    let public_string = cryptfns::rsa::public::to_string(&public).unwrap();
-    let fingerprint = cryptfns::rsa::fingerprint(public).unwrap();
+    let app = test::init_service(server::app(context.clone())).await;
 
-    let encrypted_secret = "some-random-encrypted-secret".to_string();
-
-    let mut app = test::init_service(server::app(context.clone())).await;
-
+    let body = helpers::build_curve25519_register_body(&app, "john@doe.com").await;
     let req = test::TestRequest::post()
         .uri("/api/auth/register")
-        .set_json(&CreateUser {
-            email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
-            secret: None,
-            token: None,
-            pubkey: Some(public_string.clone()),
-            fingerprint: Some(fingerprint.clone()),
-            encrypted_private_key: Some(encrypted_secret.clone()),
-            invitation_id: None,
-        })
+        .set_json(&body)
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
-    let (jwt, refresh) = helpers::extract_cookies(&resp.headers());
+    let resp = test::call_service(&app, req).await;
+    let (jwt, refresh) = helpers::extract_cookies(resp.headers());
 
     assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -275,7 +208,7 @@ async fn test_expired_session_can_be_refreshed() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
@@ -285,9 +218,9 @@ async fn test_expired_session_can_be_refreshed() {
         .cookie(refresh.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
     let status = resp.status();
-    let (jwt, _) = helpers::extract_cookies(&resp.headers());
+    let (jwt, _) = helpers::extract_cookies(resp.headers());
     // let body = test::read_body(resp).await;
     // let body_str = String::from_utf8_lossy(&body).to_string();
     // println!("{:#?}", body_str);
@@ -299,7 +232,7 @@ async fn test_expired_session_can_be_refreshed() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -308,31 +241,16 @@ async fn test_expired_session_can_be_refreshed() {
 async fn cannot_refresh_logged_out_session() {
     let context = context::Context::mock_sqlite().await;
 
-    let private = cryptfns::rsa::private::generate().unwrap();
-    let public = cryptfns::rsa::public::from_private(&private).unwrap();
-    let public_string = cryptfns::rsa::public::to_string(&public).unwrap();
-    let fingerprint = cryptfns::rsa::fingerprint(public).unwrap();
+    let app = test::init_service(server::app(context.clone())).await;
 
-    let encrypted_secret = "some-random-encrypted-secret".to_string();
-
-    let mut app = test::init_service(server::app(context.clone())).await;
-
+    let body = helpers::build_curve25519_register_body(&app, "john@doe.com").await;
     let req = test::TestRequest::post()
         .uri("/api/auth/register")
-        .set_json(&CreateUser {
-            email: Some("john@doe.com".to_string()),
-            password: Some("not-4-weak-password-for-god-sakes!".to_string()),
-            secret: None,
-            token: None,
-            pubkey: Some(public_string.clone()),
-            fingerprint: Some(fingerprint.clone()),
-            encrypted_private_key: Some(encrypted_secret.clone()),
-            invitation_id: None,
-        })
+        .set_json(&body)
         .to_request();
 
-    let resp = test::call_service(&mut app, req).await;
-    let (jwt, refresh) = helpers::extract_cookies(&resp.headers());
+    let resp = test::call_service(&app, req).await;
+    let (jwt, refresh) = helpers::extract_cookies(resp.headers());
 
     assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -341,7 +259,7 @@ async fn cannot_refresh_logged_out_session() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -350,7 +268,7 @@ async fn cannot_refresh_logged_out_session() {
         .cookie(jwt.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
     let status = resp.status();
     // let body = test::read_body(resp).await;
     // let body_str = String::from_utf8_lossy(&body).to_string();
@@ -364,7 +282,7 @@ async fn cannot_refresh_logged_out_session() {
         .cookie(refresh.clone().unwrap())
         .to_request();
 
-    let resp = test::try_call_service(&mut app, req).await.unwrap();
+    let resp = test::try_call_service(&app, req).await.unwrap();
     let status = resp.status();
     // let body = test::read_body(resp).await;
     // let body_str = String::from_utf8_lossy(&body).to_string();

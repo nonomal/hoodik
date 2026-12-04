@@ -51,7 +51,7 @@ impl Clone for Context {
 
 impl Context {
     pub async fn new(config: Config) -> AppResult<Context> {
-        let sqlite_file = format!("sqlite:{}/sqlite.db?mode=rwc", &config.app.data_dir);
+        let sqlite_file = config.app.sqlite_database_url();
 
         let db = match &config.app.database_url {
             Some(value) => Database::connect(value).await?,
@@ -101,13 +101,19 @@ impl Context {
         use migration::MigratorTrait;
 
         let mut config = Config::empty();
-        config.app.ensure_data_dir(data_dir);
+        // The scratch directory stands in for DATA_DIR. Keep config files
+        // beside it even when the ambient environment set CONFIG_DIR, so a
+        // test does not create or write that directory.
+        if data_dir.is_some() {
+            config.app.config_dir = config.app.data_dir.clone();
+        }
+        config.app.ensure_data_dir(data_dir.clone());
 
         if env_logger::try_init().is_ok() {
             log::debug!("Log has been initialized");
         }
 
-        let db = Database::connect("sqlite::memory:?mode=rwc").await.unwrap();
+        let db = Self::mock_db_connection(data_dir.as_deref()).await;
         let settings = Settings::mock();
 
         let context = Context {
@@ -122,6 +128,37 @@ impl Context {
         context
     }
 
+    /// A context whose database stopped after the first `steps` migrations,
+    /// for tests that need to seed rows against an old schema and then watch
+    /// the remaining migrations transform them — the one thing a fully
+    /// migrated mock can never exercise.
+    #[cfg(feature = "mock")]
+    pub async fn mock_sqlite_migrated_to(steps: u32) -> Context {
+        use migration::MigratorTrait;
+
+        let config = Config::mock_with_env();
+
+        if env_logger::try_init().is_ok() {
+            log::debug!("Log has been initialized");
+        }
+
+        let db = Self::mock_db_connection(None).await;
+        let settings = Settings::mock();
+
+        let context = Context {
+            config,
+            db,
+            sender: None,
+            settings,
+        };
+
+        migration::Migrator::up(&context.db, Some(steps))
+            .await
+            .unwrap();
+
+        context
+    }
+
     #[cfg(feature = "mock")]
     pub async fn mock_sqlite() -> Context {
         use migration::MigratorTrait;
@@ -132,7 +169,7 @@ impl Context {
             log::debug!("Log has been initialized");
         }
 
-        let db = Database::connect("sqlite::memory:?mode=rwc").await.unwrap();
+        let db = Self::mock_db_connection(None).await;
         let settings = Settings::mock();
 
         let context = Context {
@@ -145,6 +182,96 @@ impl Context {
         migration::Migrator::up(&context.db, None).await.unwrap();
 
         context
+    }
+
+    /// SQLite context backed by a uniquely-named **shared-cache** in-memory
+    /// database with a multi-connection pool. Plain `sqlite::memory:` gives each
+    /// pooled connection its own database, which is fine for sequential tests
+    /// but useless for concurrency tests — two connections would see two empty
+    /// databases. Shared cache makes every connection in the pool observe the
+    /// same database, so tests can drive genuinely concurrent transactions; the
+    /// unique name keeps each test isolated from the others, and a kept-alive
+    /// minimum connection stops the database from being dropped between calls.
+    #[cfg(feature = "mock")]
+    pub async fn mock_sqlite_shared() -> Context {
+        use migration::MigratorTrait;
+        use sea_orm::ConnectOptions;
+
+        let config = Config::mock_with_env();
+
+        if env_logger::try_init().is_ok() {
+            log::debug!("Log has been initialized");
+        }
+
+        let name = format!("hoodik_shared_{}", entity::Uuid::new_v4().simple());
+        let mut opt = ConnectOptions::new(format!("sqlite:file:{name}?mode=memory&cache=shared"));
+        opt.max_connections(5).min_connections(1);
+        let db = Database::connect(opt).await.unwrap();
+        let settings = Settings::mock();
+
+        let context = Context {
+            config,
+            db,
+            sender: None,
+            settings,
+        };
+
+        migration::Migrator::up(&context.db, None).await.unwrap();
+
+        context
+    }
+
+    /// When `TEST_DATABASE_URL` is set (e.g. a Postgres URL to a superuser-
+    /// accessible admin DB), create a throwaway database with a unique name
+    /// and connect to it. Falls back to `sqlite::memory:` otherwise. Used
+    /// only by the `mock_*` helpers — lets the integration suite run
+    /// against Postgres to verify SQL parity with the SQLite default.
+    #[cfg(feature = "mock")]
+    async fn mock_db_connection(slug_hint: Option<&str>) -> DatabaseConnection {
+        match std::env::var("TEST_DATABASE_URL").ok() {
+            Some(admin_url) => Self::bootstrap_fresh_pg(&admin_url, slug_hint).await,
+            None => Database::connect("sqlite::memory:?mode=rwc").await.unwrap(),
+        }
+    }
+
+    #[cfg(feature = "mock")]
+    async fn bootstrap_fresh_pg(admin_url: &str, slug_hint: Option<&str>) -> DatabaseConnection {
+        use sea_orm::{ConnectionTrait, Statement};
+
+        let slug_source = slug_hint
+            .map(|s| s.trim_start_matches("../").to_string())
+            .unwrap_or_else(|| format!("mock_{}", entity::Uuid::new_v4().simple()));
+        let sanitized: String = slug_source
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let unique = entity::Uuid::new_v4().simple().to_string();
+        let db_name = format!(
+            "hoodik_test_{}_{}",
+            &sanitized[..sanitized.len().min(32)],
+            &unique[..8]
+        );
+
+        let admin = Database::connect(admin_url).await.unwrap();
+        let backend = admin.get_database_backend();
+        admin
+            .execute(Statement::from_string(
+                backend,
+                format!(r#"CREATE DATABASE "{db_name}""#),
+            ))
+            .await
+            .unwrap();
+
+        let parsed: url::Url = admin_url.parse().unwrap();
+        let mut target = parsed.clone();
+        target.set_path(&format!("/{db_name}"));
+        Database::connect(target.as_str()).await.unwrap()
     }
 
     #[cfg(feature = "mock")]

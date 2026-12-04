@@ -9,7 +9,7 @@ use jsonwebtoken::errors::Error as JWTError;
 use lettre::{
     address::AddressError, error::Error as LettreError, transport::smtp::Error as SmtpError,
 };
-use rcgen::RcgenError;
+use rcgen::Error as RcgenError;
 use reqwest::Error as ReqwestError;
 use rustls::Error as RustlsError;
 use sea_orm::{
@@ -55,6 +55,25 @@ pub enum Error {
     HandlebarsRenderError(Box<RenderError>),
     HandlebarsTemplateError(Box<TemplateError>),
     TooManyRequests(String),
+    /// Returned when a `replaceContent` is attempted while another edit is
+    /// still in flight (`pending_version IS NOT NULL`). Surfaces as HTTP
+    /// 409 Conflict; the client can retry with `force = true` to abandon
+    /// the previous edit and start fresh.
+    Conflict(String),
+    /// HTTP 503. The admin kill switch in `Settings.sharing.enabled` is
+    /// off, so every `/api/shares/...` route refuses traffic until it is
+    /// flipped back on. Existing rows are preserved across toggles.
+    ServiceUnavailable(String),
+    /// HTTP 426. The client speaks a protocol the server no longer accepts,
+    /// and no request it can construct will succeed. Distinct from
+    /// `BadRequest` so a client, a proxy, or a log reader can tell "update
+    /// me" apart from "your request was malformed".
+    UpgradeRequired(String),
+    /// HTTP 501. The route exists and this deployment will not serve it —
+    /// an operator switch, not a protocol gap. Distinct from `NotFound` so a
+    /// client can tell "this server does not do that" from "no such route",
+    /// and distinct from `UpgradeRequired` because updating changes nothing.
+    NotImplemented(String),
 }
 
 impl Error {
@@ -360,9 +379,9 @@ impl From<&Error> for ErrorResponse {
                 context: None,
             },
             Error::UuidError(message) => ErrorResponse {
-                status: 500,
-                message: message.to_string(),
-                context: None,
+                status: 400,
+                message: "invalid_id".to_string(),
+                context: Some(serde_json::Value::String(message.to_string())),
             },
             Error::RustlsError(message) => ErrorResponse {
                 status: 500,
@@ -401,6 +420,26 @@ impl From<&Error> for ErrorResponse {
             },
             Error::TooManyRequests(message) => ErrorResponse {
                 status: 429,
+                message: message.to_string(),
+                context: None,
+            },
+            Error::Conflict(message) => ErrorResponse {
+                status: 409,
+                message: message.to_string(),
+                context: None,
+            },
+            Error::ServiceUnavailable(message) => ErrorResponse {
+                status: 503,
+                message: message.to_string(),
+                context: None,
+            },
+            Error::UpgradeRequired(message) => ErrorResponse {
+                status: 426,
+                message: message.to_string(),
+                context: None,
+            },
+            Error::NotImplemented(message) => ErrorResponse {
+                status: 501,
                 message: message.to_string(),
                 context: None,
             },

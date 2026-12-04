@@ -1,5 +1,6 @@
 use ascon_aead::Error as AsconError;
 use base64::DecodeError;
+use der::Error as DerError;
 use getrandom::Error as RandomError;
 use hex::FromHexError;
 use rsa::{
@@ -7,7 +8,6 @@ use rsa::{
     pkcs8::Error as PKCS8Error, signature::Error as SignatureError,
 };
 use std::string::FromUtf8Error;
-use tokenizers::Error as TokenizersError;
 
 pub type CryptoResult<T> = Result<T, Error>;
 
@@ -21,16 +21,29 @@ pub enum Error {
     FromUtf8Error(FromUtf8Error),
     FromHexError(FromHexError),
     DecodeError(DecodeError),
+    DerError(DerError),
     AsconError(AsconError),
     RandomError(RandomError),
-    TokenizersError(TokenizersError),
+    UnknownCipher(String),
+    /// A chunk failed validation before any cryptographic work: an index past
+    /// the chunk count, or a body too short to hold the declared layout.
+    InvalidChunk(&'static str),
+    InvalidLength(&'static str),
+    /// Key parsing/encoding failures from the Curve25519 PKCS#8/SPKI stack,
+    /// which uses a newer `der` major than the RSA-era variants above.
+    KeyEncoding(String),
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "CryptoError: {self:?}")
+        match self {
+            Error::UnknownCipher(s) => write!(f, "CryptoError: UnknownCipher({s})"),
+            other => write!(f, "CryptoError: {other:?}"),
+        }
     }
 }
+
+impl std::error::Error for Error {}
 
 impl From<RSAError> for Error {
     fn from(error: RSAError) -> Self {
@@ -80,6 +93,12 @@ impl From<DecodeError> for Error {
     }
 }
 
+impl From<DerError> for Error {
+    fn from(error: DerError) -> Self {
+        Error::DerError(error)
+    }
+}
+
 impl From<AsconError> for Error {
     fn from(error: AsconError) -> Self {
         Error::AsconError(error)
@@ -89,11 +108,5 @@ impl From<AsconError> for Error {
 impl From<RandomError> for Error {
     fn from(error: RandomError) -> Self {
         Error::RandomError(error)
-    }
-}
-
-impl From<TokenizersError> for Error {
-    fn from(error: TokenizersError) -> Self {
-        Error::TokenizersError(error)
     }
 }

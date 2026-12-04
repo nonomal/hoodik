@@ -9,6 +9,14 @@ use crate::{
     providers::credentials::CredentialsProvider,
 };
 
+/// A login that stalls only because the account wants its second factor has
+/// already proven the password. Charging it would spend the guessing budget on
+/// the honest path and, on a shared address, let ordinary two-factor logins
+/// crowd out the signal the limiter exists to read.
+fn is_two_factor_prompt(e: &error::Error) -> bool {
+    matches!(e, error::Error::Unauthorized(m) if m == "two_factor_required")
+}
+
 /// Perform user login with basic credentials
 ///
 /// Request: [crate::data::credentials::Credentials]
@@ -23,9 +31,22 @@ pub(crate) async fn credentials(
     let auth = Auth::new(&context);
     let (user_agent, ip) = util::actix::extract_ip_ua(&req);
 
+    let identity = data.email.as_deref().unwrap_or_default().trim().to_lowercase();
+    let identity = (!identity.is_empty()).then_some(identity.as_str());
+    let now = chrono::Utc::now().timestamp();
+    crate::rate_limit::check(identity, &ip, now)?;
+
     let provider = CredentialsProvider::new(&auth, data.into_inner());
 
-    let authenticated = provider.authenticate(&user_agent, &ip).await?;
+    let authenticated = match provider.authenticate(&user_agent, &ip).await {
+        Ok(authenticated) => authenticated,
+        Err(e) => {
+            if !is_two_factor_prompt(&e) {
+                crate::rate_limit::charge_failure(identity, &ip, now);
+            }
+            return Err(e);
+        }
+    };
 
     let mut response = HttpResponse::Ok();
 

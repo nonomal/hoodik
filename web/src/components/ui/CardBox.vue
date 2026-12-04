@@ -15,7 +15,6 @@ const props = defineProps({
   hasComponentLayout: Boolean,
   hasTable: Boolean,
   isForm: Boolean,
-  isHoverable: Boolean,
   isModal: Boolean
 })
 
@@ -26,17 +25,22 @@ const slots = useSlots()
 const hasFooterSlot = computed(() => slots.footer && !!slots.footer())
 
 const componentClass = computed(() => {
-  const base = [
+  // A modal has to read as a surface sitting above the page, and in dark mode
+  // the page, the scrim and the card were all within a shade of each other —
+  // nothing separated the dialog from what it covered. Modals get the lighter
+  // surface, a border that survives against the scrim, and a real shadow;
+  // inline cards keep the flatter treatment that suits them in a page flow.
+  // Inline cards carry their edge on the seam alone — a resting shadow would
+  // float them off a page that is meant to read as one flat surface.
+  return [
     props.rounded,
     props.flex,
-    props.isModal ? 'dark:bg-brownish-950' : 'dark:bg-brownish-950/70'
+    'border',
+    props.isModal
+      ? 'border-paper-300 dark:border-brownish-600 shadow-2xl'
+      : 'border-paper-300 dark:border-brownish-700/40',
+    'dark:bg-brownish-900'
   ]
-
-  if (props.isHoverable) {
-    base.push('hover:shadow-lg transition-shadow duration-500')
-  }
-
-  return base
 })
 
 const submit = (event: Event) => {
@@ -48,7 +52,7 @@ const submit = (event: Event) => {
   <component
     :is="isForm ? 'form' : 'div'"
     :class="componentClass"
-    class="bg-brownish-100 flex"
+    class="bg-white flex overflow-hidden"
     @submit="submit"
   >
     <slot v-if="hasComponentLayout" />
